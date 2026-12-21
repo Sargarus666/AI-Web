@@ -86,7 +86,7 @@ class MainActivity : Activity() {
     private lateinit var drawer: LinearLayout
     private val prefs by lazy { getSharedPreferences("aiweb", MODE_PRIVATE) }
     private val homeUrl = "https://chatgpt.com/"
-    private val githubUrl = "https://aistudio.google.com/"
+    private val googleAiStudioUrl = "https://aistudio.google.com/"
     private val bookmarksKey = "browser_bookmarks"
     private var drawerWidthPx = 0
     private var drawerOpen = false
@@ -285,7 +285,7 @@ class MainActivity : Activity() {
         })
         content.addView(label("ПРОСТРАНСТВО"))
         content.addView(navItem("✦", "ChatGPT", "chatgpt.com") { navigate(homeUrl) })
-        content.addView(navItem("✧", "Google AI Studio", "aistudio.google.com") { navigate(githubUrl) })
+        content.addView(navItem("✧", "Google AI Studio", "aistudio.google.com") { navigate(googleAiStudioUrl) })
         content.addView(navItem("◈", "DeepSeek", "chat.deepseek.com") { navigate("https://chat.deepseek.com/") })
         content.addView(navItem("✳", "Grok", "grok.com") { navigate("https://grok.com/") })
         content.addView(label("БИБЛИОТЕКА"))
@@ -339,7 +339,7 @@ class MainActivity : Activity() {
         })
         content.addView(settingToggle(
             "Предзагрузка страниц",
-            "Ускорять подключение к AI Web и GitHub",
+            "Ускорять подключение к AI-сервисам",
             "webview_preload",
             true
         ) { enabled ->
