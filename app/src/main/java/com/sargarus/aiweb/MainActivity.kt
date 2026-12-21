@@ -1,244 +1,912 @@
 package com.sargarus.aiweb
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.DownloadManager
 import android.content.Intent
-import android.graphics.Color
+import android.content.Context
+import android.content.ContentValues
+import android.provider.MediaStore
+import android.util.Base64
 import android.net.Uri
-import android.os.Bundle
 import android.os.Environment
-import android.view.Gravity
-import android.webkit.CookieManager
+import android.os.Message
 import android.webkit.DownloadListener
 import android.webkit.URLUtil
-import android.webkit.ValueCallback
+import android.widget.Toast
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Bundle
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.ValueCallback
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import android.widget.TextView
-import android.widget.Toast
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Pull-to-refresh is armed only inside a touch band positioned below the
+ * AI Web top bar. Touches at the physical top edge and all other vertical
+ * gestures stay with Android's system UI or the WebView.
+ */
+private class EdgeOnlySwipeRefreshLayout(
+    context: Context,
+    private val touchBandTopPx: Int,
+    private val touchBandHeightPx: Int
+) : SwipeRefreshLayout(context) {
+    private var gestureStartedInBand = false
+
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            val y = event.y
+            gestureStartedInBand = y >= touchBandTopPx &&
+                y <= touchBandTopPx + touchBandHeightPx
+            if (!gestureStartedInBand) return false
+        } else if (!gestureStartedInBand) {
+            if (event.actionMasked == MotionEvent.ACTION_UP ||
+                event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                gestureStartedInBand = false
+            }
+            return false
+        }
+
+        val intercepted = super.onInterceptTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP ||
+            event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            gestureStartedInBand = false
+        }
+        return intercepted
+    }
+}
 
 class MainActivity : Activity() {
-    private lateinit var web: WebView
-    private lateinit var header: TextView
-    private var filePathCallback: ValueCallback<Array<Uri>>? = null
-    private var oled = true
-
-    private val sites = linkedMapOf(
-        "ChatGPT" to "https://chatgpt.com/",
-        "Google AI Studio" to "https://aistudio.google.com/",
-        "DeepSeek" to "https://chat.deepseek.com/",
-        "Grok" to "https://grok.com/"
-    )
+    private lateinit var webView: WebView
+    private lateinit var swipeRefresh: SwipeRefreshLayout
+    private lateinit var root: FrameLayout
+    private lateinit var scrim: View
+    private lateinit var drawer: LinearLayout
     private val prefs by lazy { getSharedPreferences("aiweb", MODE_PRIVATE) }
-    private var current = "ChatGPT"
+    private val homeUrl = "https://chatgpt.com/"
+    private val githubUrl = "https://aistudio.google.com/"
+    private val bookmarksKey = "browser_bookmarks"
+    private var drawerWidthPx = 0
+    private var drawerOpen = false
+    private var edgeDownX = 0f
+    private var edgeDownY = 0f
+    private var trackingEdgeSwipe = false
+    private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
+    private val fileChooserRequest = 4107
 
+    private val theme: String get() = prefs.getString("theme", "oled") ?: "oled"
+    private val accent: Int get() {
+        val saved = prefs.getString("accent", "system") ?: "system"
+        if (theme == "oled") return Color.WHITE
+        return if (theme == "monet" && saved == "system") monetAccent()
+        else runCatching { Color.parseColor(saved) }.getOrDefault(monetAccent())
+    }
+
+    private fun isDark(): Boolean = theme != "white"
+    private fun pageBackground(): Int = when (theme) {
+        "oled" -> Color.BLACK
+        "white" -> Color.rgb(250, 250, 250)
+        else -> systemColor("system_neutral1_950", Color.rgb(18, 20, 27))
+    }
+    private fun surface(): Int = when (theme) {
+        "oled" -> Color.BLACK
+        "white" -> Color.rgb(242, 243, 247)
+        else -> systemColor("system_neutral2_800", Color.rgb(37, 40, 49))
+    }
+    private fun foreground(): Int = if (theme == "oled") Color.WHITE
+        else if (theme == "monet") systemColor("system_neutral1_50", Color.WHITE)
+        else if (isDark()) Color.WHITE else Color.rgb(27, 28, 32)
+    private fun muted(): Int = if (theme == "monet") systemColor("system_neutral2_200", Color.rgb(185, 188, 198))
+        else if (isDark()) Color.rgb(185, 188, 198) else Color.rgb(92, 95, 105)
+
+    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        oled = prefs.getBoolean("oled", true)
-        val foreground = if (oled) Color.WHITE else Color.BLACK
-        val background = if (oled) Color.BLACK else 0xfff5f5f7.toInt()
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        buildInterface()
+        if (savedInstanceState != null) webView.restoreState(savedInstanceState) else webView.loadUrl(homeUrl)
+    }
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(background)
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun buildInterface() {
+        val bg = pageBackground()
+        window.statusBarColor = bg
+        window.navigationBarColor = bg
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            window.decorView.systemUiVisibility = if (isDark()) 0 else
+                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         }
-        val bar = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(18, 12, 18, 12)
-            setBackgroundColor(background)
-        }
-        val menu = TextView(this).apply {
-            text = "☰"
-            textSize = 26f
-            setTextColor(foreground)
-            contentDescription = "Открыть список AI-сервисов"
-        }
-        header = TextView(this).apply {
-            text = "AI Web"
-            textSize = 20f
-            setPadding(18, 0, 0, 0)
-            setTextColor(foreground)
-        }
-        val refresh = TextView(this).apply {
-            text = "↻"
-            textSize = 26f
-            setTextColor(foreground)
-            contentDescription = "Обновить страницу"
-        }
-        bar.addView(menu)
-        bar.addView(header, LinearLayout.LayoutParams(0, -2, 1f))
-        bar.addView(refresh)
-        menu.setOnClickListener { showMenu() }
-        refresh.setOnClickListener { web.reload() }
 
-        web = WebView(this).apply {
+        root = FrameLayout(this).apply { setBackgroundColor(bg) }
+        webView = WebView(this).apply {
+            setBackgroundColor(if (isDark()) Color.BLACK else Color.WHITE)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
             settings.loadsImagesAutomatically = true
-            settings.useWideViewPort = true
-            settings.loadWithOverviewMode = true
             settings.javaScriptCanOpenWindowsAutomatically = true
-            webViewClient = WebViewClient()
+            setLayerType(
+                if (prefs.getBoolean("webview_hardware", true)) View.LAYER_TYPE_HARDWARE
+                else View.LAYER_TYPE_SOFTWARE,
+                null
+            )
+            settings.setSupportMultipleWindows(true)
+            settings.allowFileAccess = false
+            settings.allowContentAccess = true
+            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            CookieManager.getInstance().setAcceptCookie(true)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            addJavascriptInterface(DownloadBridge(), "AIWebNative")
             webChromeClient = object : WebChromeClient() {
-                override fun onShowFileChooser(
-                    view: WebView?,
-                    callback: ValueCallback<Array<Uri>>?,
-                    params: FileChooserParams?
-                ): Boolean {
-                    filePathCallback?.onReceiveValue(null)
-                    filePathCallback = callback
-                    val intent = params?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        type = "*/*"
-                    }
+                override fun onShowFileChooser(webView: WebView?, filePathCallback: ValueCallback<Array<Uri>>?, fileChooserParams: FileChooserParams?): Boolean {
+                    this@MainActivity.fileChooserCallback?.onReceiveValue(null)
+                    this@MainActivity.fileChooserCallback = filePathCallback
                     return try {
-                        startActivityForResult(intent, FILE_CHOOSER_REQUEST)
+                        val intent = fileChooserParams?.createIntent() ?: Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*" }
+                        intent.addCategory(Intent.CATEGORY_OPENABLE)
+                        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
+                        startActivityForResult(intent, fileChooserRequest)
                         true
                     } catch (_: Exception) {
-                        filePathCallback = null
+                        this@MainActivity.fileChooserCallback?.onReceiveValue(null)
+                        this@MainActivity.fileChooserCallback = null
+                        Toast.makeText(this@MainActivity, "Не удалось открыть выбор файла", Toast.LENGTH_LONG).show()
                         false
                     }
                 }
-            }
-            setDownloadListener(DownloadListener { url, userAgent, disposition, mime, _ ->
-                try {
-                    val request = DownloadManager.Request(Uri.parse(url)).apply {
-                        setMimeType(mime)
-                        addRequestHeader("User-Agent", userAgent)
-                        CookieManager.getInstance().getCookie(url)?.let { addRequestHeader("Cookie", it) }
-                        setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                        setDestinationInExternalPublicDir(
-                            Environment.DIRECTORY_DOWNLOADS,
-                            URLUtil.guessFileName(url, disposition, mime)
-                        )
+                override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
+                    val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                    val popup = WebView(this@MainActivity)
+                    popup.settings.javaScriptEnabled = true
+                    popup.settings.domStorageEnabled = true
+                    popup.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
+                            val target = request.url
+                            if (target.scheme == "http" || target.scheme == "https") {
+                                webView.loadUrl(target.toString())
+                            } else {
+                                openExternalLink(target)
+                            }
+                            v.destroy()
+                            return true
+                        }
                     }
-                    (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
-                    Toast.makeText(this@MainActivity, "Загрузка началась", Toast.LENGTH_SHORT).show()
-                } catch (_: Exception) {
-                    Toast.makeText(this@MainActivity, "Не удалось начать загрузку", Toast.LENGTH_SHORT).show()
+                    transport.webView = popup
+                    resultMsg.sendToTarget()
+                    return true
                 }
+            }
+            webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView, url: String) {
+                    super.onPageFinished(view, url)
+                    if (::swipeRefresh.isInitialized) swipeRefresh.isRefreshing = false
+                    view.evaluateJavascript(BLOB_DOWNLOAD_SCRIPT, null)
+                    if (prefs.getBoolean("webview_preload", true)) {
+                        view.evaluateJavascript(PRELOAD_HINTS_SCRIPT, null)
+                    }
+                }
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    val uri = request.url
+                    val scheme = uri.scheme?.lowercase() ?: return true
+                    if (scheme == "http" || scheme == "https") return false
+                    openExternalLink(uri)
+                    return true
+                }
+            }
+            setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+                enqueueDownload(url, userAgent, contentDisposition, mimeType)
             })
-        }
-
-        root.addView(bar)
-        root.addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
-
-        val bottom = LinearLayout(this).apply {
-            gravity = Gravity.CENTER
-            setPadding(8, 8, 8, 8)
-            setBackgroundColor(background)
-        }
-        listOf("AI-сервисы", "Избранное", "Загрузки", "Настройки").forEach { label ->
-            val item = TextView(this).apply {
-                text = label
-                textSize = 12f
-                gravity = Gravity.CENTER
-                setTextColor(foreground)
-                setPadding(6, 10, 6, 10)
-                isClickable = true
-                isFocusable = true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                settings.forceDark = if (isDark()) android.webkit.WebSettings.FORCE_DARK_ON
+                    else android.webkit.WebSettings.FORCE_DARK_OFF
             }
-            item.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-            item.setOnClickListener {
-                when (label) {
-                    "AI-сервисы" -> showMenu()
-                    "Избранное" -> favorites()
-                    "Загрузки" -> startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
-                    else -> settings()
-                }
-            }
-            bottom.addView(item)
         }
-        root.addView(bottom)
+        // Keep the Android status bar and AI Web header clear. The refresh
+        // gesture may start in the tall content band directly below the header.
+        swipeRefresh = EdgeOnlySwipeRefreshLayout(this, dp(64), dp(208)).apply {
+            setColorSchemeColors(accent)
+            setProgressBackgroundColorSchemeColor(surface())
+            setProgressViewOffset(false, dp(64), dp(120))
+            setOnChildScrollUpCallback { _, _ -> webView.canScrollVertically(-1) }
+            setOnRefreshListener { webView.reload() }
+        }
+        swipeRefresh.addView(webView, -1, -1)
+        root.addView(swipeRefresh, FrameLayout.LayoutParams(-1, -1))
+
+        scrim = View(this).apply {
+            setBackgroundColor(0x99000000.toInt())
+            alpha = 0f
+            visibility = View.GONE
+            setOnClickListener { closeDrawer() }
+        }
+        root.addView(scrim, FrameLayout.LayoutParams(-1, -1))
+
+        drawer = buildDrawer()
+        drawerWidthPx = min(dp(336), resources.displayMetrics.widthPixels - dp(48))
+        val drawerParams = FrameLayout.LayoutParams(drawerWidthPx, -1, Gravity.START)
+        root.addView(drawer, drawerParams)
+        drawer.translationX = -drawerWidthPx.toFloat()
+        drawer.isClickable = true
+        drawer.isFocusable = true
         setContentView(root)
-        open(prefs.getString("site", "ChatGPT") ?: "ChatGPT")
     }
 
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == FILE_CHOOSER_REQUEST) {
-            val result = if (resultCode == RESULT_OK) WebChromeClient.FileChooserParams.parseResult(resultCode, data) else null
-            filePathCallback?.onReceiveValue(result)
-            filePathCallback = null
+    private fun buildDrawer(): LinearLayout {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(26), dp(18), dp(16))
+            setBackgroundColor(pageBackground())
+            elevation = dp(18).toFloat()
         }
+        val scroll = ScrollView(this).apply { isFillViewport = true; clipToPadding = false }
+        panel.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        drawerContent(scroll, mainDrawerContent())
+        return panel
     }
 
-    private fun open(name: String) {
-        current = if (sites.containsKey(name)) name else "ChatGPT"
-        header.text = current
-        prefs.edit().putString("site", current).apply()
-        web.loadUrl(sites.getValue(current))
+    private fun mainDrawerContent(): LinearLayout {
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(8), dp(5), dp(20))
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_aiweb)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                contentDescription = "AI Web"
+            }, LinearLayout.LayoutParams(dp(38), dp(38)))
+            addView(TextView(this@MainActivity).apply {
+                text = "AI Web"; textSize = 24f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(foreground()); setPadding(dp(12), dp(2), 0, dp(2))
+            })
+        })
+        content.addView(label("ПРОСТРАНСТВО"))
+        content.addView(navItem("✦", "ChatGPT", "chatgpt.com") { navigate(homeUrl) })
+        content.addView(navItem("✧", "Google AI Studio", "aistudio.google.com") { navigate(githubUrl) })
+        content.addView(navItem("◈", "DeepSeek", "chat.deepseek.com") { navigate("https://chat.deepseek.com/") })
+        content.addView(navItem("✳", "Grok", "grok.com") { navigate("https://grok.com/") })
+        content.addView(label("БИБЛИОТЕКА"))
+        content.addView(navItem(if (isBookmarked()) "★" else "☆",
+            if (isBookmarked()) "Убрать из избранного" else "Добавить в избранное",
+            "Сохранить открытую страницу") { addBookmark() })
+        content.addView(navItem("★", "Избранное", "${readBookmarks().size} сохранённых страниц") {
+            showBookmarksInDrawer()
+        })
+        content.addView(navItem("↓", "Скачанные файлы", "Загрузки устройства") {
+            showDownloadsInDrawer()
+        })
+        content.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
+        content.addView(navItem("⚙", "Настройки", "Внешний вид и оформление") { showSettingsInDrawer() })
+        return content
     }
 
-    private fun showMenu() {
-        AlertDialog.Builder(this)
-            .setTitle("AI Web · платформы")
-            .setItems(sites.keys.toTypedArray()) { _, index -> open(sites.keys.elementAt(index)) }
-            .setNegativeButton("Закрыть", null)
-            .show()
+    private fun drawerContent(scroll: ScrollView, content: View) {
+        scroll.removeAllViews()
+        scroll.addView(content)
     }
 
-    private fun favorites() {
-        val names = (prefs.getString("favorites", "") ?: "")
-            .split("|").filter { it.isNotBlank() && sites.containsKey(it) }
-        val options = (names + "＋ Добавить текущий сайт").distinct()
-        AlertDialog.Builder(this)
-            .setTitle("Избранное")
-            .setItems(options.toTypedArray()) { _, index ->
-                val choice = options[index]
-                if (choice.startsWith("＋")) {
-                    prefs.edit().putString("favorites", (names + current).distinct().joinToString("|")).apply()
-                    Toast.makeText(this, "Добавлено в избранное", Toast.LENGTH_SHORT).show()
-                } else open(choice)
-            }
-            .setNegativeButton("Закрыть", null)
-            .show()
-    }
+    private fun showSettingsInDrawer() {
+        val scroll = drawer.getChildAt(0) as? ScrollView ?: return
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(navItem("‹", "Назад", "Главное меню") { drawerContent(scroll, mainDrawerContent()) })
+        content.addView(TextView(this).apply {
+            text = "Настройки"; textSize = 25f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(foreground()); setPadding(dp(4), dp(16), dp(4), dp(16))
+        })
+        content.addView(sectionTitle("ВНЕШНИЙ ВИД"))
+        content.addView(label("ТЕМА"))
+        content.addView(themeOption("OLED black", "Чёрный фон, белые элементы", "oled"))
+        content.addView(themeOption("White", "Светлая тема", "white"))
+        content.addView(themeOption("Monet", "Цвета Android", "monet"))
+        content.addView(label("ЦВЕТ АКЦЕНТА"))
+        content.addView(accentPalette())
 
-    private fun settings() {
-        AlertDialog.Builder(this)
-            .setTitle("Настройки")
-            .setItems(arrayOf("Переключить OLED Black", "Очистить кэш", "Очистить cookies")) { _, index ->
-                when (index) {
-                    0 -> {
-                        oled = !oled
-                        prefs.edit().putBoolean("oled", oled).apply()
-                        recreate()
-                    }
-                    1 -> {
-                        web.clearCache(true)
-                        Toast.makeText(this, "Кэш очищен", Toast.LENGTH_SHORT).show()
-                    }
-                    2 -> {
-                        CookieManager.getInstance().removeAllCookies {
-                            CookieManager.getInstance().flush()
+        content.addView(sectionTitle("БРАУЗЕР"))
+        content.addView(settingToggle(
+            "Аппаратное ускорение WebView",
+            "Использовать GPU для отрисовки страниц",
+            "webview_hardware",
+            true
+        ) { enabled ->
+            webView.setLayerType(
+                if (enabled) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_SOFTWARE,
+                null
+            )
+        })
+        content.addView(settingToggle(
+            "Предзагрузка страниц",
+            "Ускорять подключение к AI Web и GitHub",
+            "webview_preload",
+            true
+        ) { enabled ->
+            if (enabled) webView.evaluateJavascript(PRELOAD_HINTS_SCRIPT, null)
+        })
+        content.addView(navItem("⌫", "Очистка кэша", "Удалить временные файлы WebView") {
+            webView.clearCache(true)
+            Toast.makeText(this, "Кэш WebView очищен", Toast.LENGTH_SHORT).show()
+        })
+        content.addView(navItem("◉", "Очистка cookies", "Удалить cookies и завершить сеансы сайтов") {
+            AlertDialog.Builder(this)
+                .setTitle("Очистить cookies?")
+                .setMessage("Вы выйдете из аккаунтов на сайтах. Продолжить?")
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Очистить") { _, _ ->
+                    CookieManager.getInstance().removeAllCookies {
+                        CookieManager.getInstance().flush()
+                        runOnUiThread {
                             Toast.makeText(this, "Cookies очищены", Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
-            }
-            .setNegativeButton("Закрыть", null)
-            .show()
+                .show()
+        })
+
+        content.addView(View(this), LinearLayout.LayoutParams(1, dp(22)))
+        content.addView(View(this).apply {
+            setBackgroundColor(muted().withAlpha(65))
+        }, LinearLayout.LayoutParams(-1, dp(1)))
+        content.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(14), dp(4), dp(10))
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_aiweb)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                contentDescription = "AI Web"
+            }, LinearLayout.LayoutParams(dp(30), dp(30)))
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), 0, 0, 0)
+                addView(TextView(this@MainActivity).apply {
+                    text = "AI Web"
+                    textSize = 13f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    setTextColor(foreground())
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = "Версия ${appVersion()}"
+                    textSize = 11f
+                    setTextColor(muted())
+                })
+            })
+        })
+        drawerContent(scroll, content)
     }
 
-    @Deprecated("Deprecated in Android API")
+    private fun settingToggle(
+        title: String,
+        description: String,
+        key: String,
+        defaultValue: Boolean,
+        onChanged: (Boolean) -> Unit
+    ): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(9), dp(8), dp(9))
+            setBackgroundColor(if (theme == "oled") Color.BLACK else surface())
+        }
+        val copy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        copy.addView(TextView(this).apply {
+            text = title
+            textSize = 14f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(foreground())
+        })
+        copy.addView(TextView(this).apply {
+            text = description
+            textSize = 11f
+            setTextColor(muted())
+        })
+        row.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(android.widget.Switch(this).apply {
+            isChecked = prefs.getBoolean(key, defaultValue)
+            setOnCheckedChangeListener { _, enabled ->
+                prefs.edit().putBoolean(key, enabled).apply()
+                onChanged(enabled)
+            }
+        })
+        row.layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = dp(4)
+        }
+        return row
+    }
+
+    private fun appVersion(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "1.1"
+    } catch (_: Exception) {
+        "1.1"
+    }
+
+    private fun isBookmarked(): Boolean {
+        val url = webView.url ?: return false
+        return readBookmarks().any { it.optString("url") == url }
+    }
+
+    private fun readBookmarks(): MutableList<JSONObject> {
+        return runCatching {
+            val array = JSONArray(prefs.getString(bookmarksKey, "[]") ?: "[]")
+            MutableList(array.length()) { array.getJSONObject(it) }
+        }.getOrDefault(mutableListOf())
+    }
+
+    private fun saveBookmarks(items: List<JSONObject>) {
+        val array = JSONArray()
+        items.forEach { array.put(it) }
+        prefs.edit().putString(bookmarksKey, array.toString()).apply()
+    }
+
+    private fun addBookmark() {
+        val url = webView.url
+        if (url.isNullOrBlank()) {
+            Toast.makeText(this, "Сначала откройте страницу", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val items = readBookmarks()
+        if (items.removeAll { it.optString("url") == url }) {
+            saveBookmarks(items)
+            Toast.makeText(this, "Удалено из избранного", Toast.LENGTH_SHORT).show()
+        } else {
+            val title = webView.title?.takeIf { it.isNotBlank() } ?: Uri.parse(url).host.orEmpty()
+            items.add(0, JSONObject().put("title", title).put("url", url))
+            saveBookmarks(items)
+            Toast.makeText(this, "Добавлено в избранное", Toast.LENGTH_SHORT).show()
+        }
+        val scroll = drawer.getChildAt(0) as? ScrollView
+        if (scroll != null) drawerContent(scroll, mainDrawerContent())
+    }
+
+    private fun showBookmarksInDrawer() {
+        val scroll = drawer.getChildAt(0) as? ScrollView ?: return
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(navItem("‹", "Назад", "Главное меню") { drawerContent(scroll, mainDrawerContent()) })
+        content.addView(TextView(this).apply {
+            text = "Избранное"; textSize = 25f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(foreground()); setPadding(dp(4), dp(16), dp(4), dp(12))
+        })
+        val items = readBookmarks()
+        if (items.isEmpty()) content.addView(TextView(this).apply {
+            text = "Здесь будут сохранённые страницы. Добавляйте их через пункт «Добавить в избранное»."
+            textSize = 14f; setTextColor(muted()); setPadding(dp(5), dp(12), dp(5), dp(12))
+        })
+        items.forEach { item ->
+            val url = item.optString("url")
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            row.addView(navItem("★", item.optString("title", url), Uri.parse(url).host ?: url) {
+                closeDrawer(); webView.loadUrl(url)
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(TextView(this).apply {
+                text = "×"; textSize = 22f; gravity = Gravity.CENTER; setTextColor(muted())
+                setOnClickListener {
+                    val updated = readBookmarks()
+                    updated.removeAll { it.optString("url") == url }
+                    saveBookmarks(updated)
+                    showBookmarksInDrawer()
+                }
+            }, LinearLayout.LayoutParams(dp(40), dp(54)))
+            content.addView(row)
+        }
+        if (items.isNotEmpty()) content.addView(navItem("⌫", "Очистить избранное", "Удалить все сохранённые страницы") {
+            saveBookmarks(emptyList()); showBookmarksInDrawer()
+        })
+        drawerContent(scroll, content)
+    }
+
+    private fun showDownloadsInDrawer() {
+        val scroll = drawer.getChildAt(0) as? ScrollView ?: return
+        val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+        val cursor = manager.query(DownloadManager.Query().setFilterByStatus(
+            DownloadManager.STATUS_PENDING or DownloadManager.STATUS_RUNNING or
+                DownloadManager.STATUS_PAUSED or DownloadManager.STATUS_SUCCESSFUL or DownloadManager.STATUS_FAILED
+        ))
+        data class DownloadEntry(val id: Long, val title: String, val status: Int, val progress: String)
+        val entries = mutableListOf<DownloadEntry>()
+        cursor?.use {
+            val idCol = it.getColumnIndex(DownloadManager.COLUMN_ID)
+            val titleCol = it.getColumnIndex(DownloadManager.COLUMN_TITLE)
+            val statusCol = it.getColumnIndex(DownloadManager.COLUMN_STATUS)
+            val doneCol = it.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+            val totalCol = it.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+            while (it.moveToNext()) {
+                val status = it.getInt(statusCol)
+                val done = if (doneCol >= 0) it.getLong(doneCol) else 0L
+                val total = if (totalCol >= 0) it.getLong(totalCol) else -1L
+                val progress = if (total > 0) "${((done * 100) / total).coerceIn(0, 100)}%" else ""
+                entries.add(DownloadEntry(it.getLong(idCol), it.getString(titleCol) ?: "Файл", status, progress))
+            }
+        }
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(navItem("‹", "Назад", "Главное меню") { drawerContent(scroll, mainDrawerContent()) })
+        content.addView(TextView(this).apply {
+            text = "Скачанные файлы"; textSize = 25f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(foreground()); setPadding(dp(4), dp(16), dp(4), dp(12))
+        })
+        if (entries.isEmpty()) content.addView(TextView(this).apply {
+            text = "Пока нет загрузок. Скачанные файлы появятся здесь."
+            textSize = 14f; setTextColor(muted()); setPadding(dp(5), dp(12), dp(5), dp(12))
+        })
+        entries.forEach { entry ->
+            val statusText = when (entry.status) {
+                DownloadManager.STATUS_SUCCESSFUL -> "Готово · нажмите, чтобы открыть"
+                DownloadManager.STATUS_FAILED -> "Ошибка загрузки"
+                DownloadManager.STATUS_PAUSED -> "Приостановлено"
+                else -> "Загрузка · ${entry.progress}"
+            }
+            content.addView(navItem(if (entry.status == DownloadManager.STATUS_SUCCESSFUL) "✓" else "↓",
+                entry.title, statusText) {
+                val uri = manager.getUriForDownloadedFile(entry.id)
+                if (uri != null) {
+                    val mime = manager.getMimeTypeForDownloadedFile(entry.id) ?: "*/*"
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                    } catch (_: Exception) {
+                        Toast.makeText(this, "Не найдено приложение для открытия файла", Toast.LENGTH_LONG).show()
+                    }
+                } else Toast.makeText(this, "Файл ещё не готов", Toast.LENGTH_SHORT).show()
+            }.apply {
+                setOnLongClickListener {
+                    AlertDialog.Builder(this@MainActivity).setItems(arrayOf("Поделиться", "Удалить")) { _, which ->
+                        if (which == 0) {
+                            val uri = manager.getUriForDownloadedFile(entry.id)
+                            if (uri != null) {
+                                val mime = manager.getMimeTypeForDownloadedFile(entry.id) ?: "*/*"
+                                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(mime)
+                                    .putExtra(Intent.EXTRA_STREAM, uri)
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Поделиться файлом"))
+                            }
+                        } else {
+                            manager.remove(entry.id)
+                            showDownloadsInDrawer()
+                        }
+                    }.show()
+                    true
+                }
+            })
+        }
+        drawerContent(scroll, content)
+    }
+
+    private fun label(value: String) = TextView(this).apply {
+        text = value
+        textSize = 10f
+        letterSpacing = 0.12f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        setTextColor(muted())
+        setPadding(dp(5), dp(24), dp(5), dp(8))
+    }
+
+    private fun sectionTitle(value: String) = TextView(this).apply {
+        text = value
+        textSize = 12f
+        letterSpacing = 0.14f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        setTextColor(accent)
+        setPadding(dp(5), dp(28), dp(5), dp(5))
+    }
+
+    private fun navItem(icon: String, title: String, subtitle: String, action: () -> Unit): View {
+        val item = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+            setBackgroundColor(Color.TRANSPARENT)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { action() }
+        }
+        val symbol = TextView(this).apply {
+            text = icon
+            textSize = 21f
+            setTextColor(accent)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+        }
+        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, 0, 0) }
+        texts.addView(TextView(this).apply {
+            text = title; textSize = 14f; typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL); setTextColor(foreground())
+        })
+        texts.addView(TextView(this).apply { text = subtitle; textSize = 11f; setTextColor(muted()) })
+        item.addView(symbol)
+        item.addView(texts)
+        val lp = LinearLayout.LayoutParams(-1, dp(54))
+        lp.bottomMargin = dp(1)
+        item.layoutParams = lp
+        return item
+    }
+
+    private fun themeOption(title: String, description: String, value: String): View {
+        val selected = theme == value
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(10), dp(12), dp(10))
+            setBackgroundColor(if (theme == "oled") Color.BLACK else if (selected) accent.withAlpha(38) else surface())
+            setOnClickListener {
+                prefs.edit().putString("theme", value).apply()
+                recreate()
+            }
+        }
+        val copy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        copy.addView(TextView(this).apply {
+            text = title; textSize = 14f; typeface = Typeface.DEFAULT_BOLD; setTextColor(foreground())
+        })
+        copy.addView(TextView(this).apply { text = description; textSize = 11f; setTextColor(muted()) })
+        row.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(TextView(this).apply {
+            text = if (selected) "●" else "○"; textSize = 20f; setTextColor(accent)
+        })
+        val lp = LinearLayout.LayoutParams(-1, dp(58))
+        lp.bottomMargin = dp(7)
+        row.layoutParams = lp
+        return row
+    }
+
+    private fun accentPalette(): View {
+        val colors = listOf("#8AB4F8", "#D0BCFF", "#F2B8B5", "#A8DAB5", "#FDD663", "#FFB86B")
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(7), dp(10), dp(7), dp(10))
+            setBackgroundColor(if (theme == "oled") Color.BLACK else surface())
+        }
+        colors.forEach { hex ->
+            val color = Color.parseColor(hex)
+            val dot = TextView(this).apply {
+                text = if (prefs.getString("accent", "system") == hex) "✓" else ""
+                textSize = 15f
+                gravity = Gravity.CENTER
+                setTextColor(Color.BLACK)
+                background = rounded(color, dp(50), if (prefs.getString("accent", "system") == hex) dp(3) else 0, Color.WHITE, Color.WHITE)
+                setOnClickListener { prefs.edit().putString("accent", hex).apply(); recreate() }
+                contentDescription = "Цвет акцента $hex"
+            }
+            val lp = LinearLayout.LayoutParams(0, dp(34), 1f)
+            lp.leftMargin = dp(3); lp.rightMargin = dp(3)
+            row.addView(dot, lp)
+        }
+        return row
+    }
+
+    private val drawerInterpolator by lazy { DecelerateInterpolator(1.7f) }
+
+    private fun openDrawer() {
+        if (!::drawer.isInitialized || drawerOpen) return
+        drawerOpen = true
+        drawer.animate().cancel()
+        scrim.animate().cancel()
+        scrim.visibility = View.VISIBLE
+        scrim.animate()
+            .alpha(1f)
+            .setDuration(250)
+            .setInterpolator(drawerInterpolator)
+            .start()
+        drawer.animate()
+            .translationX(0f)
+            .setDuration(280)
+            .setInterpolator(drawerInterpolator)
+            .start()
+    }
+
+    private fun closeDrawer() {
+        if (!::drawer.isInitialized || !drawerOpen) return
+        drawerOpen = false
+        drawer.animate().cancel()
+        scrim.animate().cancel()
+        val width = if (drawer.width > 0) drawer.width.toFloat() else drawerWidthPx.toFloat()
+        drawer.animate()
+            .translationX(-width)
+            .setDuration(240)
+            .setInterpolator(drawerInterpolator)
+            .withEndAction {
+                if (!drawerOpen) {
+                    scrim.visibility = View.GONE
+                    scrim.alpha = 0f
+                }
+            }
+            .start()
+        scrim.animate()
+            .alpha(0f)
+            .setDuration(200)
+            .setInterpolator(drawerInterpolator)
+            .start()
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                edgeDownX = event.rawX
+                edgeDownY = event.rawY
+                trackingEdgeSwipe = !drawerOpen && event.rawX <= dp(28)
+            }
+            MotionEvent.ACTION_UP -> {
+                val dx = event.rawX - edgeDownX
+                val dy = event.rawY - edgeDownY
+                if (trackingEdgeSwipe && dx > dp(64) && kotlin.math.abs(dy) < dp(90)) {
+                    openDrawer()
+                }
+                trackingEdgeSwipe = false
+            }
+            MotionEvent.ACTION_CANCEL -> trackingEdgeSwipe = false
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
+    private fun navigate(url: String) {
+        closeDrawer()
+        webView.loadUrl(url)
+    }
+
+    private fun openExternalLink(uri: Uri) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, uri))
+        } catch (_: Exception) {
+            Toast.makeText(this, "Не удалось открыть ссылку", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun enqueueDownload(url: String, userAgent: String?, contentDisposition: String?, mimeType: String?) {
+        try {
+            val uri = Uri.parse(url)
+            val request = DownloadManager.Request(uri)
+            val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                .substringAfterLast('/').ifBlank { "download" }
+            val cookies = CookieManager.getInstance().getCookie(url)
+            if (!cookies.isNullOrBlank()) request.addRequestHeader("Cookie", cookies)
+            if (!userAgent.isNullOrBlank()) request.addRequestHeader("User-Agent", userAgent)
+            request.setTitle(fileName)
+            request.setDescription("Загрузка из AI Web")
+            request.setMimeType(mimeType ?: "application/octet-stream")
+            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+            val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+            manager.enqueue(request)
+            Toast.makeText(this, "Загрузка началась: $fileName", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Не удалось начать загрузку: ${e.localizedMessage ?: "ошибка"}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private inner class DownloadBridge {
+        @JavascriptInterface
+        fun saveBlob(base64: String, fileName: String, mimeType: String) {
+            Thread {
+                try {
+                    val bytes = Base64.decode(base64, Base64.DEFAULT)
+                    val safeName = fileName.substringAfterLast('/').substringAfterLast('\\').replace(Regex("[^a-zA-Z0-9._ -]"), "_").ifBlank { "download" }
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                        put(MediaStore.Downloads.MIME_TYPE, mimeType.ifBlank { "application/octet-stream" })
+                        if (Build.VERSION.SDK_INT >= 29) put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    }
+                    val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: throw IllegalStateException("Не удалось создать файл")
+                    contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: throw IllegalStateException("Не удалось записать файл")
+                    runOnUiThread { Toast.makeText(this@MainActivity, "Файл сохранён: $safeName", Toast.LENGTH_LONG).show() }
+                } catch (e: Exception) {
+                    runOnUiThread { Toast.makeText(this@MainActivity, "Ошибка сохранения: " + e.localizedMessage, Toast.LENGTH_LONG).show() }
+                }
+            }.start()
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != fileChooserRequest) return
+        val callback = fileChooserCallback ?: return
+        fileChooserCallback = null
+        val results = if (resultCode == Activity.RESULT_OK && data != null) {
+            val clip = data.clipData
+            when { clip != null -> Array(clip.itemCount) { i -> clip.getItemAt(i).uri }; data.data != null -> arrayOf(data.data!!); else -> null }
+        } else null
+        callback.onReceiveValue(results)
+    }
+    private fun showDownloads() = showDownloadsInDrawer()
+
+    private fun systemColor(name: String, fallback: Int): Int {
+        if (Build.VERSION.SDK_INT < 31) return fallback
+        val id = resources.getIdentifier(name, "color", "android")
+        return if (id == 0) fallback else runCatching { getColor(id) }.getOrDefault(fallback)
+    }
+    private fun monetAccent(): Int {
+        if (Build.VERSION.SDK_INT >= 31) {
+            val id = resources.getIdentifier("system_accent1_500", "color", "android")
+            if (id != 0) return runCatching { getColor(id) }.getOrDefault(Color.rgb(180, 190, 255))
+        }
+        return Color.rgb(180, 190, 255)
+    }
+
+    private fun rounded(color: Int, radius: Int, strokeWidth: Int = 0, strokeColor: Int = color, unused: Int = color) =
+        GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = radius.toFloat()
+            if (strokeWidth > 0) setStroke(strokeWidth, strokeColor)
+        }
+
+    private fun Int.withAlpha(alpha: Int): Int = (this and 0x00FFFFFF) or (alpha.coerceIn(0, 255) shl 24)
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (::web.isInitialized && web.canGoBack()) web.goBack() else super.onBackPressed()
+        if (drawerOpen) closeDrawer()
+        else if (::webView.isInitialized && webView.canGoBack()) webView.goBack()
+        else super.onBackPressed()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        if (::webView.isInitialized) webView.saveState(outState)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onDestroy() {
-        if (::web.isInitialized) {
-            web.stopLoading()
-            web.destroy()
+        if (::webView.isInitialized) {
+            webView.stopLoading()
+            webView.destroy()
         }
         super.onDestroy()
     }
+    private val PRELOAD_HINTS_SCRIPT = """
+        (function() {
+          if (!document.head || document.getElementById('aiweb-preload-hints')) return;
+          var marker = document.createElement('meta');
+          marker.id = 'aiweb-preload-hints';
+          document.head.appendChild(marker);
+          ['https://omgithub.com', 'https://github.com'].forEach(function(origin) {
+            var dns = document.createElement('link');
+            dns.rel = 'dns-prefetch';
+            dns.href = origin;
+            document.head.appendChild(dns);
+            var pre = document.createElement('link');
+            pre.rel = 'preconnect';
+            pre.href = origin;
+            pre.crossOrigin = 'anonymous';
+            document.head.appendChild(pre);
+          });
+        })();
+    """.trimIndent()
 
-    companion object {
-        private const val FILE_CHOOSER_REQUEST = 701
-    }
+    private val BLOB_DOWNLOAD_SCRIPT = """
+        (function() {
+          if (window.__aiWebBlobHook) return;
+          window.__aiWebBlobHook = true;
+          document.addEventListener("click", function(event) {
+            var a = event.target && event.target.closest ? event.target.closest("a[download]") : null;
+            if (!a || !a.href || !a.href.startsWith("blob:")) return;
+            event.preventDefault(); event.stopPropagation();
+            fetch(a.href).then(function(r) { return r.blob(); }).then(function(blob) {
+              var reader = new FileReader();
+              reader.onload = function() {
+                var data = String(reader.result).split(",")[1] || "";
+                window.AI WebNative.saveBlob(data, a.download || "download", blob.type || "application/octet-stream");
+              };
+              reader.readAsDataURL(blob);
+            }).catch(function() {});
+          }, true);
+        })();
+    """.trimIndent()
 }

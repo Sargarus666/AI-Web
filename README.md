@@ -1,5 +1,7 @@
 # AI Web
 
-Лёгкое Android-приложение на WebView для ChatGPT, Google AI Studio, DeepSeek и Grok.
+Android-приложение на основе полного исходного проекта OmGithubWeb.
 
-Package ID: `com.sargarus.aiweb`.
+Сервисы: ChatGPT, Google AI Studio, DeepSeek и Grok.
+
+AI Web — отдельный репозиторий и отдельное приложение. Исходный OmGithubWeb не изменяется.
