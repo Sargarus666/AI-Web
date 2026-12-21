@@ -86,7 +86,7 @@ class MainActivity : Activity() {
     private lateinit var drawer: LinearLayout
     private val prefs by lazy { getSharedPreferences("aiweb", MODE_PRIVATE) }
     private val homeUrl = "https://chatgpt.com/"
-    private val googleAiStudioUrl = "https://aistudio.google.com/"
+    private val googleAiModeUrl = "https://www.google.com/ai"
     private val bookmarksKey = "browser_bookmarks"
     private var drawerWidthPx = 0
     private var drawerOpen = false
@@ -285,7 +285,7 @@ class MainActivity : Activity() {
         })
         content.addView(label("ПРОСТРАНСТВО"))
         content.addView(navItem("✦", "ChatGPT", "chatgpt.com") { navigate(homeUrl) })
-        content.addView(navItem("✧", "Google AI Studio", "aistudio.google.com") { navigate(googleAiStudioUrl) })
+        content.addView(navItem("✧", "Google Поиск · ИИ режим", "google.com/ai") { navigate(googleAiModeUrl) })
         content.addView(navItem("◈", "DeepSeek", "chat.deepseek.com") { navigate("https://chat.deepseek.com/") })
         content.addView(navItem("✳", "Grok", "grok.com") { navigate("https://grok.com/") })
         content.addView(label("БИБЛИОТЕКА"))
@@ -876,7 +876,7 @@ class MainActivity : Activity() {
           var marker = document.createElement('meta');
           marker.id = 'aiweb-preload-hints';
           document.head.appendChild(marker);
-          ['https://chatgpt.com', 'https://aistudio.google.com', 'https://chat.deepseek.com', 'https://grok.com'].forEach(function(origin) {
+          ['https://chatgpt.com', 'https://www.google.com', 'https://chat.deepseek.com', 'https://grok.com'].forEach(function(origin) {
             var dns = document.createElement('link');
             dns.rel = 'dns-prefetch';
             dns.href = origin;
