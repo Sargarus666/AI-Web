@@ -90,6 +90,7 @@ class MainActivity : Activity() {
     private val bookmarksKey = "browser_bookmarks"
     private var drawerWidthPx = 0
     private var drawerOpen = false
+    private var homeScreen: View? = null
     private var edgeDownX = 0f
     private var edgeDownY = 0f
     private var trackingEdgeSwipe = false
@@ -126,7 +127,12 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         buildInterface()
-        if (savedInstanceState != null) webView.restoreState(savedInstanceState) else webView.loadUrl(homeUrl)
+        if (savedInstanceState != null) {
+            webView.restoreState(savedInstanceState)
+            hideHomeScreen()
+        } else {
+            showHomeScreen()
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -234,6 +240,8 @@ class MainActivity : Activity() {
         }
         swipeRefresh.addView(webView, -1, -1)
         root.addView(swipeRefresh, FrameLayout.LayoutParams(-1, -1))
+        homeScreen = buildHomeScreen()
+        root.addView(homeScreen, FrameLayout.LayoutParams(-1, -1))
 
         scrim = View(this).apply {
             setBackgroundColor(0x99000000.toInt())
@@ -251,6 +259,90 @@ class MainActivity : Activity() {
         drawer.isClickable = true
         drawer.isFocusable = true
         setContentView(root)
+    }
+
+    private fun buildHomeScreen(): View {
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(24), dp(28), dp(24), dp(28))
+            setBackgroundColor(Color.BLACK)
+        }
+        page.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_aiweb)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "AI Web"
+        }, LinearLayout.LayoutParams(dp(64), dp(64)).apply { bottomMargin = dp(18) })
+        page.addView(TextView(this).apply {
+            text = "AI Web"
+            textSize = 30f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+        })
+        page.addView(TextView(this).apply {
+            text = "Выберите AI-сервис"
+            textSize = 14f
+            setTextColor(0xFFAAAAAA.toInt())
+            gravity = Gravity.CENTER
+            setPadding(0, dp(7), 0, dp(28))
+        })
+        val services = listOf(
+            Triple(R.drawable.ic_brand_chatgpt, "ChatGPT", homeUrl),
+            Triple(R.drawable.ic_brand_google, "Google AI", googleAiModeUrl),
+            Triple(R.drawable.ic_brand_deepseek, "DeepSeek", "https://chat.deepseek.com/"),
+            Triple(R.drawable.ic_brand_grok, "Grok", "https://grok.com/")
+        )
+        services.forEach { (icon, title, url) ->
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(18), dp(13), dp(18), dp(13))
+                background = rounded(0xFF111111.toInt(), dp(18), dp(1), 0xFF303030.toInt())
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { hideHomeScreen(); webView.loadUrl(url) }
+            }
+            card.addView(ImageView(this).apply {
+                setImageResource(icon)
+                setColorFilter(Color.WHITE)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                contentDescription = title
+            }, LinearLayout.LayoutParams(dp(34), dp(34)).apply { rightMargin = dp(16) })
+            card.addView(TextView(this).apply {
+                text = title
+                textSize = 17f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(Color.WHITE)
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            card.addView(TextView(this).apply {
+                text = "›"
+                textSize = 28f
+                setTextColor(0xFFAAAAAA.toInt())
+            })
+            page.addView(card, LinearLayout.LayoutParams(-1, dp(68)).apply { bottomMargin = dp(10) })
+        }
+        page.addView(TextView(this).apply {
+            text = "AMOLED • OLED BLACK"
+            textSize = 10f
+            letterSpacing = 0.16f
+            setTextColor(0xFF666666.toInt())
+            gravity = Gravity.CENTER
+            setPadding(0, dp(20), 0, 0)
+        })
+        return page
+    }
+
+    private fun showHomeScreen() {
+        closeDrawer()
+        if (!::webView.isInitialized || homeScreen == null) return
+        swipeRefresh.visibility = View.GONE
+        homeScreen?.visibility = View.VISIBLE
+    }
+
+    private fun hideHomeScreen() {
+        homeScreen?.visibility = View.GONE
+        if (::swipeRefresh.isInitialized) swipeRefresh.visibility = View.VISIBLE
     }
 
     private fun buildDrawer(): LinearLayout {
@@ -284,6 +376,7 @@ class MainActivity : Activity() {
             })
         })
         content.addView(label("ПРОСТРАНСТВО"))
+        content.addView(navItem("⌂", "Выбор сервиса", "Вернуться на главный экран") { showHomeScreen() })
         content.addView(brandNavItem(R.drawable.ic_brand_chatgpt, "ChatGPT", "chatgpt.com") { navigate(homeUrl) })
         content.addView(brandNavItem(R.drawable.ic_brand_google, "Google AI", "google.com/ai") { navigate(googleAiModeUrl) })
         content.addView(brandNavItem(R.drawable.ic_brand_deepseek, "DeepSeek", "chat.deepseek.com") { navigate("https://chat.deepseek.com/") })
@@ -987,8 +1080,9 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (drawerOpen) closeDrawer()
+        else if (homeScreen?.visibility == View.VISIBLE) super.onBackPressed()
         else if (::webView.isInitialized && webView.canGoBack()) webView.goBack()
-        else super.onBackPressed()
+        else showHomeScreen()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
