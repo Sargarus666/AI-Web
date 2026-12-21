@@ -285,7 +285,7 @@ class MainActivity : Activity() {
         })
         content.addView(label("ПРОСТРАНСТВО"))
         content.addView(brandNavItem(R.drawable.ic_brand_chatgpt, "ChatGPT", "chatgpt.com") { navigate(homeUrl) })
-        content.addView(brandNavItem(R.drawable.ic_brand_google, "Google Поиск · ИИ режим", "google.com/ai") { navigate(googleAiModeUrl) })
+        content.addView(brandNavItem(R.drawable.ic_brand_google, "Google AI", "google.com/ai") { navigate(googleAiModeUrl) })
         content.addView(brandNavItem(R.drawable.ic_brand_deepseek, "DeepSeek", "chat.deepseek.com") { navigate("https://chat.deepseek.com/") })
         content.addView(brandNavItem(R.drawable.ic_brand_grok, "Grok", "grok.com") { navigate("https://grok.com/") })
         content.addView(label("БИБЛИОТЕКА"))
@@ -324,6 +324,14 @@ class MainActivity : Activity() {
         content.addView(themeOption("Monet", "Цвета Android", "monet"))
         content.addView(label("ЦВЕТ АКЦЕНТА"))
         content.addView(accentPalette())
+
+        content.addView(sectionTitle("РЕЗЕРВНОЕ КОПИРОВАНИЕ"))
+        content.addView(navItem("↑", "Создать резервную копию", "Сохранить настройки и избранное в JSON-файл") {
+            exportBackup()
+        })
+        content.addView(navItem("↓", "Восстановить из копии", "Импортировать ранее сохранённые настройки") {
+            importBackup()
+        })
 
         content.addView(sectionTitle("БРАУЗЕР"))
         content.addView(settingToggle(
@@ -847,15 +855,110 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != fileChooserRequest) return
-        val callback = fileChooserCallback ?: return
-        fileChooserCallback = null
-        val results = if (resultCode == Activity.RESULT_OK && data != null) {
-            val clip = data.clipData
-            when { clip != null -> Array(clip.itemCount) { i -> clip.getItemAt(i).uri }; data.data != null -> arrayOf(data.data!!); else -> null }
-        } else null
-        callback.onReceiveValue(results)
+        if (resultCode != Activity.RESULT_OK || data?.data == null) {
+            if (requestCode == fileChooserRequest) {
+                fileChooserCallback?.onReceiveValue(null)
+                fileChooserCallback = null
+            }
+            return
+        }
+        val uri = data.data!!
+        when (requestCode) {
+            fileChooserRequest -> {
+                val callback = fileChooserCallback ?: return
+                fileChooserCallback = null
+                val clip = data.clipData
+                val results = when {
+                    clip != null -> Array(clip.itemCount) { i -> clip.getItemAt(i).uri }
+                    else -> arrayOf(uri)
+                }
+                callback.onReceiveValue(results)
+            }
+            backupExportRequest -> writeBackup(uri)
+            backupImportRequest -> readBackup(uri)
+        }
     }
+
+    private val backupExportRequest = 4110
+    private val backupImportRequest = 4111
+
+    private fun exportBackup() {
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/json"
+            putExtra(Intent.EXTRA_TITLE, "AI-Web-backup.json")
+        }
+        startActivityForResult(intent, backupExportRequest)
+    }
+
+    private fun importBackup() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/json"
+        }
+        startActivityForResult(intent, backupImportRequest)
+    }
+
+    private fun writeBackup(uri: Uri) {
+        try {
+            val values = JSONObject()
+            prefs.all.forEach { (key, value) ->
+                when (value) {
+                    is String -> values.put(key, value)
+                    is Boolean -> values.put(key, value)
+                    is Int -> values.put(key, value)
+                    is Long -> values.put(key, value)
+                    is Float -> values.put(key, value.toDouble())
+                    is Set<*> -> values.put(key, JSONArray(value.filterIsInstance<String>()))
+                }
+            }
+            val backup = JSONObject()
+                .put("format", "aiweb-backup")
+                .put("version", 1)
+                .put("createdAt", System.currentTimeMillis())
+                .put("preferences", values)
+            contentResolver.openOutputStream(uri, "wt")?.bufferedWriter(Charsets.UTF_8)?.use {
+                it.write(backup.toString(2))
+            } ?: throw IllegalStateException("Не удалось открыть файл для записи")
+            Toast.makeText(this, "Резервная копия сохранена", Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Ошибка копирования: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun readBackup(uri: Uri) {
+        AlertDialog.Builder(this)
+            .setTitle("Восстановить резервную копию?")
+            .setMessage("Текущие настройки и избранное будут заменены данными из файла. Cookies и входы в AI-сервисы не копируются.")
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Восстановить") { _, _ ->
+                try {
+                    val raw = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        ?: throw IllegalStateException("Не удалось прочитать файл")
+                    val backup = JSONObject(raw)
+                    require(backup.optString("format") == "aiweb-backup") { "Это не резервная копия AI Web" }
+                    val values = backup.getJSONObject("preferences")
+                    val editor = prefs.edit().clear()
+                    values.keys().forEach { key ->
+                        when (val value = values.get(key)) {
+                            is String -> editor.putString(key, value)
+                            is Boolean -> editor.putBoolean(key, value)
+                            is Int -> editor.putInt(key, value)
+                            is Long -> editor.putLong(key, value)
+                            is Double -> editor.putFloat(key, value.toFloat())
+                            is JSONArray -> editor.putStringSet(key, (0 until value.length()).map { value.getString(it) }.toSet())
+                        }
+                    }
+                    editor.commit()
+                    Toast.makeText(this, "Копия восстановлена. Перезапустите AI Web для применения всех настроек.", Toast.LENGTH_LONG).show()
+                    drawerContent(drawer.getChildAt(0) as ScrollView, mainDrawerContent())
+                } catch (e: Exception) {
+                    Toast.makeText(this, "Не удалось восстановить копию: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+                }
+            }
+            .show()
+    }
+
     private fun showDownloads() = showDownloadsInDrawer()
 
     private fun systemColor(name: String, fallback: Int): Int {
