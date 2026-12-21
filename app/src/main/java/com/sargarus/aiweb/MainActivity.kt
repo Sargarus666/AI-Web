@@ -621,26 +621,63 @@ class MainActivity : Activity() {
     private fun showDownloadsInDrawer() {
         val scroll = drawer.getChildAt(0) as? ScrollView ?: return
         val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
-        val cursor = manager.query(DownloadManager.Query().setFilterByStatus(
+        data class DownloadEntry(val title: String, val statusText: String, val uri: Uri?, val mime: String, val downloadId: Long? = null)
+        val entries = mutableListOf<DownloadEntry>()
+
+        // Downloads started by AI Web itself.
+        manager.query(DownloadManager.Query().setFilterByStatus(
             DownloadManager.STATUS_PENDING or DownloadManager.STATUS_RUNNING or
                 DownloadManager.STATUS_PAUSED or DownloadManager.STATUS_SUCCESSFUL or DownloadManager.STATUS_FAILED
-        ))
-        data class DownloadEntry(val id: Long, val title: String, val status: Int, val progress: String)
-        val entries = mutableListOf<DownloadEntry>()
-        cursor?.use {
+        ))?.use {
             val idCol = it.getColumnIndex(DownloadManager.COLUMN_ID)
             val titleCol = it.getColumnIndex(DownloadManager.COLUMN_TITLE)
             val statusCol = it.getColumnIndex(DownloadManager.COLUMN_STATUS)
             val doneCol = it.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
             val totalCol = it.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
             while (it.moveToNext()) {
+                val id = it.getLong(idCol)
                 val status = it.getInt(statusCol)
                 val done = if (doneCol >= 0) it.getLong(doneCol) else 0L
                 val total = if (totalCol >= 0) it.getLong(totalCol) else -1L
                 val progress = if (total > 0) "${((done * 100) / total).coerceIn(0, 100)}%" else ""
-                entries.add(DownloadEntry(it.getLong(idCol), it.getString(titleCol) ?: "Файл", status, progress))
+                val label = when (status) {
+                    DownloadManager.STATUS_SUCCESSFUL -> "Загружено · нажмите, чтобы открыть"
+                    DownloadManager.STATUS_FAILED -> "Ошибка загрузки"
+                    DownloadManager.STATUS_PAUSED -> "Приостановлено"
+                    else -> "Загрузка · $progress"
+                }
+                entries.add(DownloadEntry(
+                    it.getString(titleCol) ?: "Файл", label,
+                    manager.getUriForDownloadedFile(id),
+                    manager.getMimeTypeForDownloadedFile(id) ?: "*/*", id
+                ))
             }
         }
+
+        // Also list files downloaded by other apps into Android's shared Downloads folder.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            val projection = arrayOf(
+                MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME,
+                MediaStore.Downloads.MIME_TYPE, MediaStore.Downloads.RELATIVE_PATH
+            )
+            contentResolver.query(collection, projection, null, null, MediaStore.Downloads.DATE_ADDED + " DESC")?.use { files ->
+                val idCol = files.getColumnIndexOrThrow(MediaStore.Downloads._ID)
+                val nameCol = files.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME)
+                val mimeCol = files.getColumnIndexOrThrow(MediaStore.Downloads.MIME_TYPE)
+                val pathCol = files.getColumnIndexOrThrow(MediaStore.Downloads.RELATIVE_PATH)
+                while (files.moveToNext()) {
+                    val relativePath = files.getString(pathCol).orEmpty()
+                    if (!relativePath.startsWith(Environment.DIRECTORY_DOWNLOADS)) continue
+                    val name = files.getString(nameCol) ?: "Файл"
+                    if (entries.any { it.title == name }) continue
+                    val mime = files.getString(mimeCol) ?: getMimeTypeFromName(name)
+                    val uri = Uri.withAppendedPath(collection, files.getLong(idCol).toString())
+                    entries.add(DownloadEntry(name, "Папка «Загрузки» · нажмите, чтобы открыть", uri, mime))
+                }
+            }
+        }
+
         val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(navItem("‹", "Назад", "Главное меню") { drawerContent(scroll, mainDrawerContent()) })
         content.addView(TextView(this).apply {
@@ -649,42 +686,32 @@ class MainActivity : Activity() {
             setTextColor(foreground()); setPadding(dp(4), dp(16), dp(4), dp(12))
         })
         if (entries.isEmpty()) content.addView(TextView(this).apply {
-            text = "Пока нет загрузок. Скачанные файлы появятся здесь."
+            text = "В папке «Загрузки» пока нет файлов."
             textSize = 14f; setTextColor(muted()); setPadding(dp(5), dp(12), dp(5), dp(12))
         })
         entries.forEach { entry ->
-            val statusText = when (entry.status) {
-                DownloadManager.STATUS_SUCCESSFUL -> "Готово · нажмите, чтобы открыть"
-                DownloadManager.STATUS_FAILED -> "Ошибка загрузки"
-                DownloadManager.STATUS_PAUSED -> "Приостановлено"
-                else -> "Загрузка · ${entry.progress}"
-            }
-            content.addView(navItem(if (entry.status == DownloadManager.STATUS_SUCCESSFUL) "✓" else "↓",
-                entry.title, statusText) {
-                val uri = manager.getUriForDownloadedFile(entry.id)
-                if (uri != null) {
-                    val mime = manager.getMimeTypeForDownloadedFile(entry.id) ?: "*/*"
-                    try {
-                        startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
-                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                    } catch (_: Exception) {
-                        Toast.makeText(this, "Не найдено приложение для открытия файла", Toast.LENGTH_LONG).show()
-                    }
-                } else Toast.makeText(this, "Файл ещё не готов", Toast.LENGTH_SHORT).show()
+            content.addView(navItem(if (entry.title.endsWith(".apk", true)) "▣" else "↓", entry.title, entry.statusText) {
+                openDownloadedFile(entry.uri, entry.mime)
             }.apply {
                 setOnLongClickListener {
                     AlertDialog.Builder(this@MainActivity).setItems(arrayOf("Поделиться", "Удалить")) { _, which ->
-                        if (which == 0) {
-                            val uri = manager.getUriForDownloadedFile(entry.id)
-                            if (uri != null) {
-                                val mime = manager.getMimeTypeForDownloadedFile(entry.id) ?: "*/*"
-                                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(mime)
+                        val uri = entry.uri
+                        if (uri == null) {
+                            Toast.makeText(this@MainActivity, "Файл ещё не готов", Toast.LENGTH_SHORT).show()
+                        } else if (which == 0) {
+                            startActivity(Intent.createChooser(
+                                Intent(Intent.ACTION_SEND).setType(entry.mime)
                                     .putExtra(Intent.EXTRA_STREAM, uri)
-                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Поделиться файлом"))
-                            }
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Поделиться файлом"
+                            ))
                         } else {
-                            manager.remove(entry.id)
-                            showDownloadsInDrawer()
+                            try {
+                                if (entry.downloadId != null) manager.remove(entry.downloadId)
+                                else contentResolver.delete(uri, null, null)
+                                showDownloadsInDrawer()
+                            } catch (_: Exception) {
+                                Toast.makeText(this@MainActivity, "Не удалось удалить файл", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }.show()
                     true
@@ -692,6 +719,24 @@ class MainActivity : Activity() {
             })
         }
         drawerContent(scroll, content)
+    }
+
+    private fun getMimeTypeFromName(name: String): String =
+        if (name.endsWith(".apk", true)) "application/vnd.android.package-archive"
+        else android.webkit.MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "*/*"
+
+    private fun openDownloadedFile(uri: Uri?, mime: String) {
+        if (uri == null) {
+            Toast.makeText(this, "Файл ещё не готов", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        } catch (_: Exception) {
+            Toast.makeText(this, "Не найдено приложение для открытия файла", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun label(value: String) = TextView(this).apply {
