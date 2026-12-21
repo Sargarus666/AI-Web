@@ -876,7 +876,7 @@ class MainActivity : Activity() {
           var marker = document.createElement('meta');
           marker.id = 'aiweb-preload-hints';
           document.head.appendChild(marker);
-          ['https://omgithub.com', 'https://github.com'].forEach(function(origin) {
+          ['https://chatgpt.com', 'https://aistudio.google.com', 'https://chat.deepseek.com', 'https://grok.com'].forEach(function(origin) {
             var dns = document.createElement('link');
             dns.rel = 'dns-prefetch';
             dns.href = origin;
@@ -902,7 +902,7 @@ class MainActivity : Activity() {
               var reader = new FileReader();
               reader.onload = function() {
                 var data = String(reader.result).split(",")[1] || "";
-                window.AI WebNative.saveBlob(data, a.download || "download", blob.type || "application/octet-stream");
+                window.AIWebNative.saveBlob(data, a.download || "download", blob.type || "application/octet-stream");
               };
               reader.readAsDataURL(blob);
             }).catch(function() {});
