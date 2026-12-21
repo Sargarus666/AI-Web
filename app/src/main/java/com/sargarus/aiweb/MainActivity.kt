@@ -284,10 +284,10 @@ class MainActivity : Activity() {
             })
         })
         content.addView(label("ПРОСТРАНСТВО"))
-        content.addView(navItem("✦", "ChatGPT", "chatgpt.com") { navigate(homeUrl) })
-        content.addView(navItem("✧", "Google Поиск · ИИ режим", "google.com/ai") { navigate(googleAiModeUrl) })
-        content.addView(navItem("◈", "DeepSeek", "chat.deepseek.com") { navigate("https://chat.deepseek.com/") })
-        content.addView(navItem("✳", "Grok", "grok.com") { navigate("https://grok.com/") })
+        content.addView(brandNavItem(R.drawable.ic_brand_chatgpt, "ChatGPT", "chatgpt.com") { navigate(homeUrl) })
+        content.addView(brandNavItem(R.drawable.ic_brand_google, "Google Поиск · ИИ режим", "google.com/ai") { navigate(googleAiModeUrl) })
+        content.addView(brandNavItem(R.drawable.ic_brand_deepseek, "DeepSeek", "chat.deepseek.com") { navigate("https://chat.deepseek.com/") })
+        content.addView(brandNavItem(R.drawable.ic_brand_grok, "Grok", "grok.com") { navigate("https://grok.com/") })
         content.addView(label("БИБЛИОТЕКА"))
         content.addView(navItem(if (isBookmarked()) "★" else "☆",
             if (isBookmarked()) "Убрать из избранного" else "Добавить в избранное",
@@ -609,6 +609,36 @@ class MainActivity : Activity() {
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         setTextColor(accent)
         setPadding(dp(5), dp(28), dp(5), dp(5))
+    }
+
+    private fun brandNavItem(iconRes: Int, title: String, subtitle: String, action: () -> Unit): View {
+        val item = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+            setBackgroundColor(Color.TRANSPARENT)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { action() }
+        }
+        item.addView(ImageView(this).apply {
+            setImageResource(iconRes)
+            setColorFilter(foreground())
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = title
+        }, LinearLayout.LayoutParams(dp(36), dp(36)).apply {
+            setMargins(0, 0, dp(10), 0)
+        })
+        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        texts.addView(TextView(this).apply {
+            text = title; textSize = 14f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(foreground())
+        })
+        texts.addView(TextView(this).apply { text = subtitle; textSize = 11f; setTextColor(muted()) })
+        item.addView(texts)
+        item.layoutParams = LinearLayout.LayoutParams(-1, dp(54)).apply { bottomMargin = dp(1) }
+        return item
     }
 
     private fun navItem(icon: String, title: String, subtitle: String, action: () -> Unit): View {
