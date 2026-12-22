@@ -406,7 +406,13 @@ class MainActivity : Activity() {
             }
             card.addView(ImageView(this).apply {
                 setImageResource(icon)
-                // Keep both brand marks monochrome white on the AMOLED card.
+                // ChatGPT and DeepSeek assets are already white; normalize the
+                // Google AI and Grok assets here so no mark disappears on black.
+                if (icon == R.drawable.ic_brand_google || icon == R.drawable.ic_brand_grok) {
+                    setColorFilter(Color.WHITE)
+                } else {
+                    clearColorFilter()
+                }
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 contentDescription = title
             }, LinearLayout.LayoutParams(dp(34), dp(34)).apply { rightMargin = dp(16) })
@@ -632,9 +638,9 @@ class MainActivity : Activity() {
     }
 
     private fun appVersion(): String = try {
-        packageManager.getPackageInfo(packageName, 0).versionName ?: "1.1"
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0"
     } catch (_: Exception) {
-        "1.1"
+        "1.0"
     }
 
     private fun isBookmarked(): Boolean {
@@ -744,9 +750,10 @@ class MainActivity : Activity() {
                     else -> "Загрузка · $progress"
                 }
                 entries.add(DownloadEntry(
-                    it.getString(titleCol) ?: "Файл", label,
+                    (it.getString(titleCol) ?: "Файл"), label,
                     manager.getUriForDownloadedFile(id),
-                    manager.getMimeTypeForDownloadedFile(id) ?: "*/*", id
+                    manager.getMimeTypeForDownloadedFile(id)
+                        ?: getMimeTypeFromName(it.getString(titleCol) ?: "Файл"), id
                 ))
             }
         }
@@ -829,10 +836,20 @@ class MainActivity : Activity() {
             return
         }
         try {
-            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            val resolvedMime = contentResolver.getType(uri)
+                ?.takeIf { it.contains("/") && !it.endsWith("/*") }
+                ?: mime.takeIf { it.contains("/") && !it.endsWith("/*") }
+                ?: "*/*"
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, resolvedMime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                clipData = android.content.ClipData.newUri(contentResolver, "Скачанный файл", uri)
+            }
+            startActivity(Intent.createChooser(viewIntent, "Открыть файл"))
+        } catch (_: android.content.ActivityNotFoundException) {
+            Toast.makeText(this, "Нет приложения для открытия этого типа файла", Toast.LENGTH_LONG).show()
         } catch (_: Exception) {
-            Toast.makeText(this, "Не найдено приложение для открытия файла", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Не удалось открыть файл", Toast.LENGTH_LONG).show()
         }
     }
 
