@@ -22,14 +22,29 @@ jobs:
           packages: platform-tools
       - name: Install Android SDK packages
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
-      - name: Build release APK (unsigned for local release signing)
+      - name: Restore release signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.AIWEB_KEYSTORE_BASE64 }}
+        run: |
+          test -n "$KEYSTORE_BASE64" || (echo "Missing AIWEB_KEYSTORE_BASE64 repository secret" && exit 1)
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/aiweb-release.jks"
+          echo "AIWEB_KEYSTORE_PATH=$RUNNER_TEMP/aiweb-release.jks" >> "$GITHUB_ENV"
+      - name: Build signed release APK
+        env:
+          AIWEB_KEYSTORE_PASSWORD: ${{ secrets.AIWEB_KEYSTORE_PASSWORD }}
+          AIWEB_KEY_PASSWORD: ${{ secrets.AIWEB_KEY_PASSWORD }}
+          AIWEB_KEY_ALIAS: ${{ secrets.AIWEB_KEY_ALIAS }}
         run: gradle --no-daemon assembleRelease
-      - name: Prepare versioned APK
-        run: cp app/build/outputs/apk/release/app-release-unsigned.apk AI-Web-1.0-unsigned.apk
-      - name: Upload APK
+      - name: Verify APK signature
+        run: |
+          APK=app/build/outputs/apk/release/app-release.apk
+          test -f "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
+          cp "$APK" AI-Web-1.0.apk
+      - name: Upload signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: AI-Web-1.0-unsigned
-          path: AI-Web-1.0-unsigned.apk
+          name: AI-Web-1.0-signed
+          path: AI-Web-1.0.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
