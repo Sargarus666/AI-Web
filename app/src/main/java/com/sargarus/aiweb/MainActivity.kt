@@ -794,33 +794,87 @@ class MainActivity : Activity() {
             textSize = 14f; setTextColor(muted()); setPadding(dp(5), dp(12), dp(5), dp(12))
         })
         entries.forEach { entry ->
-            content.addView(navItem(if (entry.title.endsWith(".apk", true)) "▣" else "↓", entry.title, entry.statusText) {
-                openDownloadedFile(entry.uri, entry.mime)
-            }.apply {
-                setOnLongClickListener {
-                    AlertDialog.Builder(this@MainActivity).setItems(arrayOf("Поделиться", "Удалить")) { _, which ->
-                        val uri = entry.uri
-                        if (uri == null) {
-                            Toast.makeText(this@MainActivity, "Файл ещё не готов", Toast.LENGTH_SHORT).show()
-                        } else if (which == 0) {
-                            startActivity(Intent.createChooser(
-                                Intent(Intent.ACTION_SEND).setType(entry.mime)
-                                    .putExtra(Intent.EXTRA_STREAM, uri)
-                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Поделиться файлом"
-                            ))
-                        } else {
-                            try {
-                                if (entry.downloadId != null) manager.remove(entry.downloadId)
-                                else contentResolver.delete(uri, null, null)
-                                showDownloadsInDrawer()
-                            } catch (_: Exception) {
-                                Toast.makeText(this@MainActivity, "Не удалось удалить файл", Toast.LENGTH_SHORT).show()
-                            }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val fileItem = navItem(
+                if (entry.title.endsWith(".apk", true)) "▣" else "↓",
+                entry.title,
+                entry.statusText
+            ) { openDownloadedFile(entry.uri, entry.mime, entry.title) }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, dp(58), 1f)
+            }
+            row.addView(fileItem)
+            val menuButton = TextView(this).apply {
+                text = "⋮"
+                textSize = 25f
+                gravity = Gravity.CENTER
+                setTextColor(foreground())
+                contentDescription = "Действия с файлом: ${entry.title}"
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(dp(44), dp(54))
+            }
+            fun showFileMenu(anchor: View) {
+                val popup = android.widget.PopupMenu(this@MainActivity, anchor)
+                val isApk = entry.title.endsWith(".apk", true)
+                popup.menu.add(if (isApk) "Установить APK" else "Открыть")
+                popup.menu.add("Поделиться")
+                popup.menu.add("Удалить")
+                popup.setOnMenuItemClickListener { item ->
+                    when (item.title.toString()) {
+                        "Установить APK", "Открыть" -> {
+                            openDownloadedFile(entry.uri, entry.mime, entry.title)
+                            true
                         }
-                    }.show()
-                    true
+                        "Поделиться" -> {
+                            val uri = entry.uri
+                            if (uri == null) {
+                                Toast.makeText(this@MainActivity, "Файл ещё не готов", Toast.LENGTH_SHORT).show()
+                            } else {
+                                try {
+                                    val share = Intent(Intent.ACTION_SEND).apply {
+                                        type = entry.mime
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        clipData = android.content.ClipData.newUri(contentResolver, entry.title, uri)
+                                    }
+                                    startActivity(Intent.createChooser(share, "Поделиться файлом"))
+                                } catch (_: Exception) {
+                                    Toast.makeText(this@MainActivity, "Не удалось поделиться файлом", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            true
+                        }
+                        "Удалить" -> {
+                            AlertDialog.Builder(this@MainActivity)
+                                .setTitle("Удалить файл?")
+                                .setMessage(entry.title)
+                                .setNegativeButton("Отмена", null)
+                                .setPositiveButton("Удалить") { _, _ ->
+                                    try {
+                                        if (entry.downloadId != null) manager.remove(entry.downloadId)
+                                        else if (entry.uri != null) contentResolver.delete(entry.uri, null, null)
+                                        showDownloadsInDrawer()
+                                    } catch (_: Exception) {
+                                        Toast.makeText(this@MainActivity, "Не удалось удалить файл", Toast.LENGTH_SHORT).show()
+                                    }
+                                }.show()
+                            true
+                        }
+                        else -> false
+                    }
                 }
-            })
+                popup.show()
+            }
+            menuButton.setOnClickListener { showFileMenu(menuButton) }
+            fileItem.setOnLongClickListener {
+                showFileMenu(fileItem)
+                true
+            }
+            row.addView(menuButton)
+            content.addView(row)
         }
         drawerContent(scroll, content)
     }
@@ -830,16 +884,20 @@ class MainActivity : Activity() {
         else android.webkit.MimeTypeMap.getSingleton()
             .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "*/*"
 
-    private fun openDownloadedFile(uri: Uri?, mime: String) {
+    private fun openDownloadedFile(uri: Uri?, mime: String, fileName: String = "") {
         if (uri == null) {
             Toast.makeText(this, "Файл ещё не готов", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (fileName.endsWith(".apk", true) || mime == "application/vnd.android.package-archive") {
+            installDownloadedApk(uri)
             return
         }
         try {
             val resolvedMime = contentResolver.getType(uri)
                 ?.takeIf { it.contains("/") && !it.endsWith("/*") }
                 ?: mime.takeIf { it.contains("/") && !it.endsWith("/*") }
-                ?: "*/*"
+                ?: getMimeTypeFromName(fileName)
             val viewIntent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, resolvedMime)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -850,6 +908,42 @@ class MainActivity : Activity() {
             Toast.makeText(this, "Нет приложения для открытия этого типа файла", Toast.LENGTH_LONG).show()
         } catch (_: Exception) {
             Toast.makeText(this, "Не удалось открыть файл", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun installDownloadedApk(uri: Uri) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !packageManager.canRequestPackageInstalls()) {
+            AlertDialog.Builder(this)
+                .setTitle("Разрешить установку APK")
+                .setMessage("Android запрещает установку приложений из AI Web. Разреши установку из этого источника в системных настройках, затем нажми на APK ещё раз.")
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Настройки") { _, _ ->
+                    try {
+                        startActivity(Intent(
+                            android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:$packageName")
+                        ))
+                    } catch (_: Exception) {
+                        Toast.makeText(this, "Открой настройки «Установка неизвестных приложений» для AI Web", Toast.LENGTH_LONG).show()
+                    }
+                }
+                .show()
+            return
+        }
+        try {
+            val installIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                clipData = android.content.ClipData.newUri(contentResolver, "APK", uri)
+            }
+            startActivity(installIntent)
+        } catch (_: android.content.ActivityNotFoundException) {
+            Toast.makeText(this, "Не найден системный установщик пакетов", Toast.LENGTH_LONG).show()
+        } catch (_: SecurityException) {
+            Toast.makeText(this, "Android не разрешил установку. Проверь разрешение для AI Web.", Toast.LENGTH_LONG).show()
+        } catch (_: Exception) {
+            Toast.makeText(this, "Не удалось запустить установку APK", Toast.LENGTH_LONG).show()
         }
     }
 
