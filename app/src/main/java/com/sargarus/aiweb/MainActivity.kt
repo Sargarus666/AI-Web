@@ -105,11 +105,15 @@ class MainActivity : Activity() {
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private val fileChooserRequest = 4107
     private var pendingSavedState: Bundle? = null
-    private val dnsWarmupExecutor by lazy {
+    private val dnsWarmupExecutorDelegate = lazy {
         Executors.newSingleThreadExecutor { task ->
-            Thread(task, "AIWeb-DNS-warmup").apply { priority = Thread.MIN_PRIORITY }
+            Thread(task, "AIWeb-DNS-warmup").apply {
+                priority = Thread.MIN_PRIORITY
+                isDaemon = true
+            }
         }
     }
+    private val dnsWarmupExecutor by dnsWarmupExecutorDelegate
 
     private val theme: String get() = prefs.getString("theme", "oled") ?: "oled"
     private val accent: Int get() {
@@ -1265,6 +1269,7 @@ class MainActivity : Activity() {
             webView.stopLoading()
             webView.destroy()
         }
+        if (dnsWarmupExecutorDelegate.isInitialized()) dnsWarmupExecutor.shutdownNow()
         super.onDestroy()
     }
     private val BLOB_DOWNLOAD_SCRIPT = """
