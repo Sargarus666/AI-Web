@@ -538,7 +538,7 @@ class MainActivity : Activity() {
             "webview_preload",
             true
         ) { enabled ->
-            if (enabled) webView.evaluateJavascript(PRELOAD_HINTS_SCRIPT, null)
+            if (enabled) warmProviderDns()
         })
         content.addView(navItem("⌫", "Очистка кэша", "Удалить временные файлы WebView") {
             webView.clearCache(true)
