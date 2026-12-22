@@ -1,7 +1,13 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("androidx.baselineprofile")
 }
+baselineProfile {
+    mergeIntoMain = true
+    automaticGenerationDuringBuild = false
+}
+
 android {
     namespace = "com.sargarus.aiweb"
     compileSdk = 35
@@ -9,7 +15,7 @@ android {
         applicationId = "com.sargarus.aiweb"
         minSdk = 23
         targetSdk = 35
-        versionCode = 10
+        versionCode = 11
         versionName = "1.0"
     }
     val releaseStorePath = System.getenv("AIWEB_KEYSTORE_PATH")
@@ -51,5 +57,8 @@ kotlin {
 }
 dependencies {
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
+    implementation("androidx.webkit:webkit:1.15.0")
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
+    baselineProfile(project(":baselineprofile"))
     testImplementation("junit:junit:4.13.2")
 }

@@ -32,6 +32,11 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewStartUpConfig
+import androidx.webkit.WebViewStartUpResult
+import java.net.InetAddress
+import java.util.concurrent.Executors
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -99,6 +104,16 @@ class MainActivity : Activity() {
     @Volatile private var currentPageUrl: String? = null
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private val fileChooserRequest = 4107
+    private var pendingSavedState: Bundle? = null
+    private val dnsWarmupExecutorDelegate = lazy {
+        Executors.newSingleThreadExecutor { task ->
+            Thread(task, "AIWeb-DNS-warmup").apply {
+                priority = Thread.MIN_PRIORITY
+                isDaemon = true
+            }
+        }
+    }
+    private val dnsWarmupExecutor by dnsWarmupExecutorDelegate
 
     private val theme: String get() = prefs.getString("theme", "oled") ?: "oled"
     private val accent: Int get() {
@@ -125,16 +140,91 @@ class MainActivity : Activity() {
     private fun muted(): Int = if (theme == "monet") systemColor("system_neutral2_200", Color.rgb(185, 188, 198))
         else if (isDark()) Color.rgb(185, 188, 198) else Color.rgb(92, 95, 105)
 
-    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        buildInterface()
-        if (savedInstanceState != null) {
-            webView.restoreState(savedInstanceState)
-            hideHomeScreen()
-        } else {
-            showHomeScreen()
+        pendingSavedState = savedInstanceState
+        showStartupScreen()
+        startWebViewInitialization()
+    }
+
+    private fun showStartupScreen() {
+        val bg = pageBackground()
+        window.statusBarColor = bg
+        window.navigationBarColor = bg
+        val splash = FrameLayout(this).apply { setBackgroundColor(bg) }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+        content.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_aiweb)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "AI Web"
+        }, LinearLayout.LayoutParams(dp(64), dp(64)).apply { bottomMargin = dp(16) })
+        content.addView(TextView(this).apply {
+            text = "AI Web"
+            textSize = 26f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(foreground())
+        })
+        splash.addView(content, FrameLayout.LayoutParams(-1, -1))
+        setContentView(splash)
+    }
+
+    @androidx.annotation.OptIn(markerClass = [WebViewCompat.ExperimentalAsyncStartUp::class])
+    private fun startWebViewInitialization() {
+        val executor = Executors.newSingleThreadExecutor { task ->
+            Thread(task, "AIWeb-WebView-startup").apply { priority = Thread.NORM_PRIORITY }
+        }
+        val config = WebViewStartUpConfig.Builder(executor)
+            .setShouldRunUiThreadStartUpTasks(true)
+            .build()
+        try {
+            WebViewCompat.startUpWebView(
+                applicationContext,
+                config,
+                object : WebViewCompat.WebViewStartUpCallback {
+                    override fun onSuccess(result: WebViewStartUpResult) {
+                        executor.shutdown()
+                        if (isFinishing || isDestroyed) return
+                        buildInterface()
+                        val savedState = pendingSavedState
+                        pendingSavedState = null
+                        if (savedState != null) {
+                            webView.restoreState(savedState)
+                            hideHomeScreen()
+                        } else {
+                            showHomeScreen()
+                        }
+                        warmProviderDns()
+                    }
+                }
+            )
+        } catch (_: Exception) {
+            executor.shutdown()
+            if (!isFinishing && !isDestroyed) {
+                buildInterface()
+                val savedState = pendingSavedState
+                pendingSavedState = null
+                if (savedState != null) {
+                    webView.restoreState(savedState)
+                    hideHomeScreen()
+                } else {
+                    showHomeScreen()
+                }
+                warmProviderDns()
+            }
+        }
+    }
+
+    private fun warmProviderDns() {
+        if (!prefs.getBoolean("webview_preload", true)) return
+        dnsWarmupExecutor.execute {
+            // Resolve only DNS records; do not open speculative HTTP/TLS connections.
+            listOf("chatgpt.com", "www.google.com", "chat.deepseek.com", "grok.com").forEach { host ->
+                try { InetAddress.getAllByName(host) } catch (_: Exception) { }
+            }
         }
     }
 
@@ -154,12 +244,12 @@ class MainActivity : Activity() {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.loadsImagesAutomatically = true
-            // WebView already renders through the hardware-accelerated window.
-            // Avoid forcing a separate hardware layer, which can increase GPU memory use.
+            // Keep the original forced GPU layer enabled by default.
+            // Users can switch to Android's standard WebView rendering in Settings.
             settings.javaScriptCanOpenWindowsAutomatically = false
             setLayerType(
-                if (prefs.getBoolean("webview_hardware", true)) View.LAYER_TYPE_NONE
-                else View.LAYER_TYPE_SOFTWARE,
+                if (prefs.getBoolean("webview_hardware", true)) View.LAYER_TYPE_HARDWARE
+                else View.LAYER_TYPE_NONE,
                 null
             )
             settings.setSupportMultipleWindows(true)
@@ -219,9 +309,6 @@ class MainActivity : Activity() {
                     super.onPageFinished(view, url)
                     if (::swipeRefresh.isInitialized) swipeRefresh.isRefreshing = false
                     view.evaluateJavascript(BLOB_DOWNLOAD_SCRIPT, null)
-                    if (prefs.getBoolean("webview_preload", true)) {
-                        view.evaluateJavascript(PRELOAD_HINTS_SCRIPT, null)
-                    }
                 }
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val uri = request.url
@@ -319,7 +406,13 @@ class MainActivity : Activity() {
             }
             card.addView(ImageView(this).apply {
                 setImageResource(icon)
-                setColorFilter(Color.WHITE)
+                // ChatGPT and DeepSeek assets are already white; normalize the
+                // Google AI and Grok assets here so no mark disappears on black.
+                if (icon == R.drawable.ic_brand_google || icon == R.drawable.ic_brand_grok) {
+                    setColorFilter(Color.WHITE)
+                } else {
+                    clearColorFilter()
+                }
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 contentDescription = title
             }, LinearLayout.LayoutParams(dp(34), dp(34)).apply { rightMargin = dp(16) })
@@ -435,13 +528,13 @@ class MainActivity : Activity() {
 
         content.addView(sectionTitle("БРАУЗЕР"))
         content.addView(settingToggle(
-            "Аппаратное ускорение WebView",
-            "Использовать GPU для отрисовки страниц",
+            "Принудительный GPU-слой WebView",
+            "Включено — аппаратный слой; выключено — стандартная отрисовка Android",
             "webview_hardware",
             true
         ) { enabled ->
             webView.setLayerType(
-                if (enabled) View.LAYER_TYPE_NONE else View.LAYER_TYPE_SOFTWARE,
+                if (enabled) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_NONE,
                 null
             )
         })
@@ -451,7 +544,7 @@ class MainActivity : Activity() {
             "webview_preload",
             true
         ) { enabled ->
-            if (enabled) webView.evaluateJavascript(PRELOAD_HINTS_SCRIPT, null)
+            if (enabled) warmProviderDns()
         })
         content.addView(navItem("⌫", "Очистка кэша", "Удалить временные файлы WebView") {
             webView.clearCache(true)
@@ -545,9 +638,9 @@ class MainActivity : Activity() {
     }
 
     private fun appVersion(): String = try {
-        packageManager.getPackageInfo(packageName, 0).versionName ?: "1.1"
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0"
     } catch (_: Exception) {
-        "1.1"
+        "1.0"
     }
 
     private fun isBookmarked(): Boolean {
@@ -657,9 +750,10 @@ class MainActivity : Activity() {
                     else -> "Загрузка · $progress"
                 }
                 entries.add(DownloadEntry(
-                    it.getString(titleCol) ?: "Файл", label,
+                    (it.getString(titleCol) ?: "Файл"), label,
                     manager.getUriForDownloadedFile(id),
-                    manager.getMimeTypeForDownloadedFile(id) ?: "*/*", id
+                    manager.getMimeTypeForDownloadedFile(id)
+                        ?: getMimeTypeFromName(it.getString(titleCol) ?: "Файл"), id
                 ))
             }
         }
@@ -700,33 +794,87 @@ class MainActivity : Activity() {
             textSize = 14f; setTextColor(muted()); setPadding(dp(5), dp(12), dp(5), dp(12))
         })
         entries.forEach { entry ->
-            content.addView(navItem(if (entry.title.endsWith(".apk", true)) "▣" else "↓", entry.title, entry.statusText) {
-                openDownloadedFile(entry.uri, entry.mime)
-            }.apply {
-                setOnLongClickListener {
-                    AlertDialog.Builder(this@MainActivity).setItems(arrayOf("Поделиться", "Удалить")) { _, which ->
-                        val uri = entry.uri
-                        if (uri == null) {
-                            Toast.makeText(this@MainActivity, "Файл ещё не готов", Toast.LENGTH_SHORT).show()
-                        } else if (which == 0) {
-                            startActivity(Intent.createChooser(
-                                Intent(Intent.ACTION_SEND).setType(entry.mime)
-                                    .putExtra(Intent.EXTRA_STREAM, uri)
-                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Поделиться файлом"
-                            ))
-                        } else {
-                            try {
-                                if (entry.downloadId != null) manager.remove(entry.downloadId)
-                                else contentResolver.delete(uri, null, null)
-                                showDownloadsInDrawer()
-                            } catch (_: Exception) {
-                                Toast.makeText(this@MainActivity, "Не удалось удалить файл", Toast.LENGTH_SHORT).show()
-                            }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val fileItem = navItem(
+                if (entry.title.endsWith(".apk", true)) "▣" else "↓",
+                entry.title,
+                entry.statusText
+            ) { openDownloadedFile(entry.uri, entry.mime, entry.title) }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, dp(58), 1f)
+            }
+            row.addView(fileItem)
+            val menuButton = TextView(this).apply {
+                text = "⋮"
+                textSize = 25f
+                gravity = Gravity.CENTER
+                setTextColor(foreground())
+                contentDescription = "Действия с файлом: ${entry.title}"
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(dp(44), dp(54))
+            }
+            fun showFileMenu(anchor: View) {
+                val popup = android.widget.PopupMenu(this@MainActivity, anchor)
+                val isApk = entry.title.endsWith(".apk", true)
+                popup.menu.add(if (isApk) "Установить APK" else "Открыть")
+                popup.menu.add("Поделиться")
+                popup.menu.add("Удалить")
+                popup.setOnMenuItemClickListener { item ->
+                    when (item.title.toString()) {
+                        "Установить APK", "Открыть" -> {
+                            openDownloadedFile(entry.uri, entry.mime, entry.title)
+                            true
                         }
-                    }.show()
-                    true
+                        "Поделиться" -> {
+                            val uri = entry.uri
+                            if (uri == null) {
+                                Toast.makeText(this@MainActivity, "Файл ещё не готов", Toast.LENGTH_SHORT).show()
+                            } else {
+                                try {
+                                    val share = Intent(Intent.ACTION_SEND).apply {
+                                        type = entry.mime
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        clipData = android.content.ClipData.newUri(contentResolver, entry.title, uri)
+                                    }
+                                    startActivity(Intent.createChooser(share, "Поделиться файлом"))
+                                } catch (_: Exception) {
+                                    Toast.makeText(this@MainActivity, "Не удалось поделиться файлом", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            true
+                        }
+                        "Удалить" -> {
+                            AlertDialog.Builder(this@MainActivity)
+                                .setTitle("Удалить файл?")
+                                .setMessage(entry.title)
+                                .setNegativeButton("Отмена", null)
+                                .setPositiveButton("Удалить") { _, _ ->
+                                    try {
+                                        if (entry.downloadId != null) manager.remove(entry.downloadId)
+                                        else if (entry.uri != null) contentResolver.delete(entry.uri, null, null)
+                                        showDownloadsInDrawer()
+                                    } catch (_: Exception) {
+                                        Toast.makeText(this@MainActivity, "Не удалось удалить файл", Toast.LENGTH_SHORT).show()
+                                    }
+                                }.show()
+                            true
+                        }
+                        else -> false
+                    }
                 }
-            })
+                popup.show()
+            }
+            menuButton.setOnClickListener { showFileMenu(menuButton) }
+            fileItem.setOnLongClickListener {
+                showFileMenu(fileItem)
+                true
+            }
+            row.addView(menuButton)
+            content.addView(row)
         }
         drawerContent(scroll, content)
     }
@@ -736,16 +884,66 @@ class MainActivity : Activity() {
         else android.webkit.MimeTypeMap.getSingleton()
             .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "*/*"
 
-    private fun openDownloadedFile(uri: Uri?, mime: String) {
+    private fun openDownloadedFile(uri: Uri?, mime: String, fileName: String = "") {
         if (uri == null) {
             Toast.makeText(this, "Файл ещё не готов", Toast.LENGTH_SHORT).show()
             return
         }
+        if (fileName.endsWith(".apk", true) || mime == "application/vnd.android.package-archive") {
+            installDownloadedApk(uri)
+            return
+        }
         try {
-            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            val resolvedMime = contentResolver.getType(uri)
+                ?.takeIf { it.contains("/") && !it.endsWith("/*") }
+                ?: mime.takeIf { it.contains("/") && !it.endsWith("/*") }
+                ?: getMimeTypeFromName(fileName)
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, resolvedMime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                clipData = android.content.ClipData.newUri(contentResolver, "Скачанный файл", uri)
+            }
+            startActivity(Intent.createChooser(viewIntent, "Открыть файл"))
+        } catch (_: android.content.ActivityNotFoundException) {
+            Toast.makeText(this, "Нет приложения для открытия этого типа файла", Toast.LENGTH_LONG).show()
         } catch (_: Exception) {
-            Toast.makeText(this, "Не найдено приложение для открытия файла", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Не удалось открыть файл", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun installDownloadedApk(uri: Uri) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !packageManager.canRequestPackageInstalls()) {
+            AlertDialog.Builder(this)
+                .setTitle("Разрешить установку APK")
+                .setMessage("Android запрещает установку приложений из AI Web. Разреши установку из этого источника в системных настройках, затем нажми на APK ещё раз.")
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Настройки") { _, _ ->
+                    try {
+                        startActivity(Intent(
+                            android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:$packageName")
+                        ))
+                    } catch (_: Exception) {
+                        Toast.makeText(this, "Открой настройки «Установка неизвестных приложений» для AI Web", Toast.LENGTH_LONG).show()
+                    }
+                }
+                .show()
+            return
+        }
+        try {
+            val installIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                clipData = android.content.ClipData.newUri(contentResolver, "APK", uri)
+            }
+            startActivity(installIntent)
+        } catch (_: android.content.ActivityNotFoundException) {
+            Toast.makeText(this, "Не найден системный установщик пакетов", Toast.LENGTH_LONG).show()
+        } catch (_: SecurityException) {
+            Toast.makeText(this, "Android не разрешил установку. Проверь разрешение для AI Web.", Toast.LENGTH_LONG).show()
+        } catch (_: Exception) {
+            Toast.makeText(this, "Не удалось запустить установку APK", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -1182,25 +1380,9 @@ class MainActivity : Activity() {
             webView.stopLoading()
             webView.destroy()
         }
+        if (dnsWarmupExecutorDelegate.isInitialized()) dnsWarmupExecutor.shutdownNow()
         super.onDestroy()
     }
-    private val PRELOAD_HINTS_SCRIPT = """
-        (function() {
-          if (!document.head || document.getElementById('aiweb-preload-hints')) return;
-          var marker = document.createElement('meta');
-          marker.id = 'aiweb-preload-hints';
-          document.head.appendChild(marker);
-          // DNS hints are lightweight; opening four speculative TLS connections
-          // on every page can waste radio time, sockets and battery.
-          ['https://chatgpt.com', 'https://www.google.com', 'https://chat.deepseek.com', 'https://grok.com'].forEach(function(origin) {
-            var dns = document.createElement('link');
-            dns.rel = 'dns-prefetch';
-            dns.href = origin;
-            document.head.appendChild(dns);
-          });
-        })();
-    """.trimIndent()
-
     private val BLOB_DOWNLOAD_SCRIPT = """
         (function() {
           if (window.__aiWebBlobHook) return;
