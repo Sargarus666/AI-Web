@@ -406,7 +406,7 @@ class MainActivity : Activity() {
             }
             card.addView(ImageView(this).apply {
                 setImageResource(icon)
-                // Brand assets keep their original white (ChatGPT) and blue (DeepSeek) colors.
+                // Keep both brand marks monochrome white on the AMOLED card.
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 contentDescription = title
             }, LinearLayout.LayoutParams(dp(34), dp(34)).apply { rightMargin = dp(16) })
