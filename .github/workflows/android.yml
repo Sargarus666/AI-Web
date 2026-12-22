@@ -29,6 +29,8 @@ jobs:
           test -n "$KEYSTORE_BASE64" || (echo "Missing AIWEB_KEYSTORE_BASE64 repository secret" && exit 1)
           echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/aiweb-release.jks"
           echo "AIWEB_KEYSTORE_PATH=$RUNNER_TEMP/aiweb-release.jks" >> "$GITHUB_ENV"
+      - name: Run Android lint and unit tests
+        run: gradle --no-daemon lint testDebugUnitTest
       - name: Build signed release APK
         env:
           AIWEB_KEYSTORE_PASSWORD: ${{ secrets.AIWEB_KEYSTORE_PASSWORD }}
