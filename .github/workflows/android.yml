@@ -1,7 +1,7 @@
 name: Build Android APK
 on:
   push:
-    branches: [main, 'audit/**', 'release/**']
+    branches: [main, 'audit/**', 'release/**', 'perf/**']
   pull_request:
     branches: [main]
   workflow_dispatch:
