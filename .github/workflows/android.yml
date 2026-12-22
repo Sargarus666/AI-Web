@@ -22,14 +22,14 @@ jobs:
           packages: platform-tools
       - name: Install Android SDK packages
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
-      - name: Build APK
-        run: gradle --no-daemon assembleDebug
+      - name: Build release APK (unsigned)
+        run: gradle --no-daemon assembleRelease
       - name: Prepare versioned APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk AI-Web-1.5.apk
+        run: cp app/build/outputs/apk/release/app-release-unsigned.apk AI-Web-1.0-unsigned.apk
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: AI-Web-1.5
-          path: AI-Web-1.5.apk
+          name: AI-Web-1.0-unsigned
+          path: AI-Web-1.0-unsigned.apk
           if-no-files-found: error
           retention-days: 14
