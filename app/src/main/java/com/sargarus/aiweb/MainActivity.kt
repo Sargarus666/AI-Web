@@ -244,12 +244,12 @@ class MainActivity : Activity() {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.loadsImagesAutomatically = true
-            // WebView already renders through the hardware-accelerated window.
-            // Avoid forcing a separate hardware layer, which can increase GPU memory use.
+            // Keep the original forced GPU layer enabled by default.
+            // Users can switch to Android's standard WebView rendering in Settings.
             settings.javaScriptCanOpenWindowsAutomatically = false
             setLayerType(
-                if (prefs.getBoolean("webview_hardware", true)) View.LAYER_TYPE_NONE
-                else View.LAYER_TYPE_SOFTWARE,
+                if (prefs.getBoolean("webview_hardware", true)) View.LAYER_TYPE_HARDWARE
+                else View.LAYER_TYPE_NONE,
                 null
             )
             settings.setSupportMultipleWindows(true)
@@ -528,13 +528,13 @@ class MainActivity : Activity() {
 
         content.addView(sectionTitle("БРАУЗЕР"))
         content.addView(settingToggle(
-            "Аппаратное ускорение WebView",
-            "Использовать GPU для отрисовки страниц",
+            "Принудительный GPU-слой WebView",
+            "Включено — аппаратный слой; выключено — стандартная отрисовка Android",
             "webview_hardware",
             true
         ) { enabled ->
             webView.setLayerType(
-                if (enabled) View.LAYER_TYPE_NONE else View.LAYER_TYPE_SOFTWARE,
+                if (enabled) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_NONE,
                 null
             )
         })
