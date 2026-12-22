@@ -4,4 +4,4 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "AI Web"
-include(":app")
+include(":app", ":baselineprofile")
