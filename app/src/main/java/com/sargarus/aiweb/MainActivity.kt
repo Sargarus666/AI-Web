@@ -336,14 +336,6 @@ class MainActivity : Activity() {
             })
             page.addView(card, LinearLayout.LayoutParams(-1, dp(68)).apply { bottomMargin = dp(10) })
         }
-        page.addView(TextView(this).apply {
-            text = "AMOLED • OLED BLACK"
-            textSize = 10f
-            letterSpacing = 0.16f
-            setTextColor(0xFF666666.toInt())
-            gravity = Gravity.CENTER
-            setPadding(0, dp(20), 0, 0)
-        })
         return page
     }
 
