@@ -58,6 +58,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: AI-Web-1.0-signed
-          path: AI-Web-1.4.apk
+          path: AI-Web-1.0.apk
           if-no-files-found: error
           retention-days: 30
