@@ -12,22 +12,31 @@ android {
         versionCode = 9
         versionName = "1.4"
     }
+    val releaseStorePath = System.getenv("AIWEB_KEYSTORE_PATH")
+    val releaseStorePassword = System.getenv("AIWEB_KEYSTORE_PASSWORD")
+    val releaseKeyAlias = System.getenv("AIWEB_KEY_ALIAS")
+    val releaseKeyPassword = System.getenv("AIWEB_KEY_PASSWORD")
+    val releaseSigningConfigured = listOf(
+        releaseStorePath, releaseStorePassword, releaseKeyAlias, releaseKeyPassword
+    ).all { !it.isNullOrBlank() }
+
     signingConfigs {
         create("release") {
-            val keystorePath = System.getenv("AIWEB_KEYSTORE_PATH")
-                ?: error("AIWEB_KEYSTORE_PATH is not configured")
-            storeFile = file(keystorePath)
-            storePassword = System.getenv("AIWEB_KEYSTORE_PASSWORD")
-                ?: error("AIWEB_KEYSTORE_PASSWORD is not configured")
-            keyAlias = System.getenv("AIWEB_KEY_ALIAS")
-                ?: error("AIWEB_KEY_ALIAS is not configured")
-            keyPassword = System.getenv("AIWEB_KEY_PASSWORD")
-                ?: error("AIWEB_KEY_PASSWORD is not configured")
+            // Keep lint and unit-test tasks runnable without release secrets.
+            // CI validates all values before assembling the release APK.
+            if (releaseSigningConfigured) {
+                storeFile = file(releaseStorePath!!)
+                storePassword = releaseStorePassword!!
+                keyAlias = releaseKeyAlias!!
+                keyPassword = releaseKeyPassword!!
+            }
         }
     }
     buildTypes {
         getByName("release") {
-            signingConfig = signingConfigs.getByName("release")
+            if (releaseSigningConfigured) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
     compileOptions {
