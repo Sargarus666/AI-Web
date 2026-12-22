@@ -1008,15 +1008,26 @@ class MainActivity : Activity() {
                     val safeMime = mimeType.substringBefore(';').trim()
                         .takeIf { it.matches(Regex("[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+")) }
                         ?: "application/octet-stream"
-                    val values = ContentValues().apply {
-                        put(MediaStore.Downloads.DISPLAY_NAME, safeName)
-                        put(MediaStore.Downloads.MIME_TYPE, safeMime)
-                        if (Build.VERSION.SDK_INT >= 29) put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val values = ContentValues().apply {
+                            put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                            put(MediaStore.Downloads.MIME_TYPE, safeMime)
+                            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                        }
+                        savedUri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                            ?: throw IllegalStateException("Не удалось создать файл")
+                        contentResolver.openOutputStream(savedUri!!)?.use { it.write(bytes) }
+                            ?: throw IllegalStateException("Не удалось записать файл")
+                    } else {
+                        // MediaStore.Downloads was introduced in API 29. On older
+                        // Android versions use the app-specific Downloads directory
+                        // rather than requesting broad legacy storage permissions.
+                        val legacyDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
+                        if (!legacyDir.exists() && !legacyDir.mkdirs()) {
+                            throw IllegalStateException("Не удалось создать папку загрузок")
+                        }
+                        java.io.File(legacyDir, safeName).outputStream().use { it.write(bytes) }
                     }
-                    savedUri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                        ?: throw IllegalStateException("Не удалось создать файл")
-                    contentResolver.openOutputStream(savedUri!!)?.use { it.write(bytes) }
-                        ?: throw IllegalStateException("Не удалось записать файл")
                     runOnUiThread { Toast.makeText(this@MainActivity, "Файл сохранён: $safeName", Toast.LENGTH_LONG).show() }
                 } catch (e: Exception) {
                     savedUri?.let { runCatching { contentResolver.delete(it, null, null) } }
