@@ -42,6 +42,14 @@ jobs:
           test -n "$AIWEB_KEYSTORE_PASSWORD" || (echo "Missing AIWEB_KEYSTORE_PASSWORD" && exit 1)
           test -n "$AIWEB_KEY_PASSWORD" || (echo "Missing AIWEB_KEY_PASSWORD" && exit 1)
           test -n "$AIWEB_KEY_ALIAS" || (echo "Missing AIWEB_KEY_ALIAS" && exit 1)
+      - name: Generate Baseline Profile on Android 15 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: gradle --no-daemon :app:generateBaselineProfile
       - name: Build signed release APK
         env:
           AIWEB_KEYSTORE_PASSWORD: ${{ secrets.AIWEB_KEYSTORE_PASSWORD }}
