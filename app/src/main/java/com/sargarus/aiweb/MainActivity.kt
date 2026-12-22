@@ -349,6 +349,7 @@ class MainActivity : Activity() {
 
     private fun showHomeScreen() {
         closeDrawer()
+        currentPageUrl = null
         if (!::webView.isInitialized || homeScreen == null) return
         swipeRefresh.visibility = View.GONE
         homeScreen?.visibility = View.VISIBLE
@@ -454,7 +455,7 @@ class MainActivity : Activity() {
         })
         content.addView(settingToggle(
             "Предзагрузка страниц",
-            "Ускорять подключение к AI-сервисам",
+            "Лёгкая DNS-подготовка без открытия соединений",
             "webview_preload",
             true
         ) { enabled ->
