@@ -32,6 +32,11 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewStartUpConfig
+import androidx.webkit.WebViewStartUpResult
+import java.net.InetAddress
+import java.util.concurrent.Executors
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -99,6 +104,12 @@ class MainActivity : Activity() {
     @Volatile private var currentPageUrl: String? = null
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private val fileChooserRequest = 4107
+    private var pendingSavedState: Bundle? = null
+    private val dnsWarmupExecutor by lazy {
+        Executors.newSingleThreadExecutor { task ->
+            Thread(task, "AIWeb-DNS-warmup").apply { priority = Thread.MIN_PRIORITY }
+        }
+    }
 
     private val theme: String get() = prefs.getString("theme", "oled") ?: "oled"
     private val accent: Int get() {
@@ -125,16 +136,91 @@ class MainActivity : Activity() {
     private fun muted(): Int = if (theme == "monet") systemColor("system_neutral2_200", Color.rgb(185, 188, 198))
         else if (isDark()) Color.rgb(185, 188, 198) else Color.rgb(92, 95, 105)
 
-    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        buildInterface()
-        if (savedInstanceState != null) {
-            webView.restoreState(savedInstanceState)
-            hideHomeScreen()
-        } else {
-            showHomeScreen()
+        pendingSavedState = savedInstanceState
+        showStartupScreen()
+        startWebViewInitialization()
+    }
+
+    private fun showStartupScreen() {
+        val bg = pageBackground()
+        window.statusBarColor = bg
+        window.navigationBarColor = bg
+        val splash = FrameLayout(this).apply { setBackgroundColor(bg) }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+        content.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_aiweb)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "AI Web"
+        }, LinearLayout.LayoutParams(dp(64), dp(64)).apply { bottomMargin = dp(16) })
+        content.addView(TextView(this).apply {
+            text = "AI Web"
+            textSize = 26f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(foreground())
+        })
+        splash.addView(content, FrameLayout.LayoutParams(-1, -1))
+        setContentView(splash)
+    }
+
+    @OptIn(WebViewCompat.ExperimentalAsyncStartUp::class)
+    private fun startWebViewInitialization() {
+        val executor = Executors.newSingleThreadExecutor { task ->
+            Thread(task, "AIWeb-WebView-startup").apply { priority = Thread.NORM_PRIORITY }
+        }
+        val config = WebViewStartUpConfig.Builder(executor)
+            .setShouldRunUiThreadStartUpTasks(true)
+            .build()
+        try {
+            WebViewCompat.startUpWebView(
+                applicationContext,
+                config,
+                object : WebViewCompat.WebViewStartUpCallback {
+                    override fun onSuccess(result: WebViewStartUpResult) {
+                        executor.shutdown()
+                        if (isFinishing || isDestroyed) return
+                        buildInterface()
+                        val savedState = pendingSavedState
+                        pendingSavedState = null
+                        if (savedState != null) {
+                            webView.restoreState(savedState)
+                            hideHomeScreen()
+                        } else {
+                            showHomeScreen()
+                        }
+                        warmProviderDns()
+                    }
+                }
+            )
+        } catch (_: Exception) {
+            executor.shutdown()
+            if (!isFinishing && !isDestroyed) {
+                buildInterface()
+                val savedState = pendingSavedState
+                pendingSavedState = null
+                if (savedState != null) {
+                    webView.restoreState(savedState)
+                    hideHomeScreen()
+                } else {
+                    showHomeScreen()
+                }
+                warmProviderDns()
+            }
+        }
+    }
+
+    private fun warmProviderDns() {
+        if (!prefs.getBoolean("webview_preload", true)) return
+        dnsWarmupExecutor.execute {
+            // Resolve only DNS records; do not open speculative HTTP/TLS connections.
+            listOf("chatgpt.com", "www.google.com", "chat.deepseek.com", "grok.com").forEach { host ->
+                try { InetAddress.getAllByName(host) } catch (_: Exception) { }
+            }
         }
     }
 
@@ -219,9 +305,6 @@ class MainActivity : Activity() {
                     super.onPageFinished(view, url)
                     if (::swipeRefresh.isInitialized) swipeRefresh.isRefreshing = false
                     view.evaluateJavascript(BLOB_DOWNLOAD_SCRIPT, null)
-                    if (prefs.getBoolean("webview_preload", true)) {
-                        view.evaluateJavascript(PRELOAD_HINTS_SCRIPT, null)
-                    }
                 }
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val uri = request.url
@@ -1184,23 +1267,6 @@ class MainActivity : Activity() {
         }
         super.onDestroy()
     }
-    private val PRELOAD_HINTS_SCRIPT = """
-        (function() {
-          if (!document.head || document.getElementById('aiweb-preload-hints')) return;
-          var marker = document.createElement('meta');
-          marker.id = 'aiweb-preload-hints';
-          document.head.appendChild(marker);
-          // DNS hints are lightweight; opening four speculative TLS connections
-          // on every page can waste radio time, sockets and battery.
-          ['https://chatgpt.com', 'https://www.google.com', 'https://chat.deepseek.com', 'https://grok.com'].forEach(function(origin) {
-            var dns = document.createElement('link');
-            dns.rel = 'dns-prefetch';
-            dns.href = origin;
-            document.head.appendChild(dns);
-          });
-        })();
-    """.trimIndent()
-
     private val BLOB_DOWNLOAD_SCRIPT = """
         (function() {
           if (window.__aiWebBlobHook) return;
