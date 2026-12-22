@@ -48,6 +48,8 @@ import kotlin.math.min
  * AI Web top bar. Touches at the physical top edge and all other vertical
  * gestures stay with Android's system UI or the WebView.
  */
+private const val MAX_BLOB_BASE64_CHARS = 32_000_000
+
 private class EdgeOnlySwipeRefreshLayout(
     context: Context,
     private val touchBandTopPx: Int,
@@ -94,6 +96,7 @@ class MainActivity : Activity() {
     private var edgeDownX = 0f
     private var edgeDownY = 0f
     private var trackingEdgeSwipe = false
+    @Volatile private var currentPageUrl: String? = null
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private val fileChooserRequest = 4107
 
@@ -150,11 +153,12 @@ class MainActivity : Activity() {
             setBackgroundColor(if (isDark()) Color.BLACK else Color.WHITE)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
-            settings.databaseEnabled = true
             settings.loadsImagesAutomatically = true
-            settings.javaScriptCanOpenWindowsAutomatically = true
+            // WebView already renders through the hardware-accelerated window.
+            // Avoid forcing a separate hardware layer, which can increase GPU memory use.
+            settings.javaScriptCanOpenWindowsAutomatically = false
             setLayerType(
-                if (prefs.getBoolean("webview_hardware", true)) View.LAYER_TYPE_HARDWARE
+                if (prefs.getBoolean("webview_hardware", true)) View.LAYER_TYPE_NONE
                 else View.LAYER_TYPE_SOFTWARE,
                 null
             )
@@ -205,7 +209,13 @@ class MainActivity : Activity() {
                 }
             }
             webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                    currentPageUrl = url
+                    super.onPageStarted(view, url, favicon)
+                }
+
                 override fun onPageFinished(view: WebView, url: String) {
+                    currentPageUrl = url
                     super.onPageFinished(view, url)
                     if (::swipeRefresh.isInitialized) swipeRefresh.isRefreshing = false
                     view.evaluateJavascript(BLOB_DOWNLOAD_SCRIPT, null)
@@ -216,7 +226,11 @@ class MainActivity : Activity() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val uri = request.url
                     val scheme = uri.scheme?.lowercase() ?: return true
-                    if (scheme == "http" || scheme == "https") return false
+                    if (scheme == "http" || scheme == "https") {
+                        currentPageUrl = uri.toString()
+                        return false
+                    }
+                    currentPageUrl = null
                     openExternalLink(uri)
                     return true
                 }
@@ -335,6 +349,7 @@ class MainActivity : Activity() {
 
     private fun showHomeScreen() {
         closeDrawer()
+        currentPageUrl = null
         if (!::webView.isInitialized || homeScreen == null) return
         swipeRefresh.visibility = View.GONE
         homeScreen?.visibility = View.VISIBLE
@@ -434,13 +449,13 @@ class MainActivity : Activity() {
             true
         ) { enabled ->
             webView.setLayerType(
-                if (enabled) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_SOFTWARE,
+                if (enabled) View.LAYER_TYPE_NONE else View.LAYER_TYPE_SOFTWARE,
                 null
             )
         })
         content.addView(settingToggle(
             "Предзагрузка страниц",
-            "Ускорять подключение к AI-сервисам",
+            "Лёгкая DNS-подготовка без открытия соединений",
             "webview_preload",
             true
         ) { enabled ->
@@ -552,6 +567,9 @@ class MainActivity : Activity() {
         return runCatching {
             val array = JSONArray(prefs.getString(bookmarksKey, "[]") ?: "[]")
             MutableList(array.length()) { array.getJSONObject(it) }
+                .filter { WebSecurityPolicy.isSafeBookmarkUrl(it.optString("url")) }
+                .take(500)
+                .toMutableList()
         }.getOrDefault(mutableListOf())
     }
 
@@ -972,19 +990,47 @@ class MainActivity : Activity() {
     private inner class DownloadBridge {
         @JavascriptInterface
         fun saveBlob(base64: String, fileName: String, mimeType: String) {
+            // The bridge is visible to web frames, so accept writes only while a
+            // supported AI provider is the top-level HTTPS page.
+            if (!WebSecurityPolicy.isTrustedDownloadPage(currentPageUrl)) return
+            if (base64.length > MAX_BLOB_BASE64_CHARS) {
+                runOnUiThread {
+                    Toast.makeText(this@MainActivity, "Файл слишком большой для сохранения через AI Web", Toast.LENGTH_LONG).show()
+                }
+                return
+            }
             Thread {
+                var savedUri: Uri? = null
                 try {
                     val bytes = Base64.decode(base64, Base64.DEFAULT)
-                    val safeName = fileName.substringAfterLast('/').substringAfterLast('\\').replace(Regex("[^a-zA-Z0-9._ -]"), "_").ifBlank { "download" }
-                    val values = ContentValues().apply {
-                        put(MediaStore.Downloads.DISPLAY_NAME, safeName)
-                        put(MediaStore.Downloads.MIME_TYPE, mimeType.ifBlank { "application/octet-stream" })
-                        if (Build.VERSION.SDK_INT >= 29) put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    val safeName = fileName.substringAfterLast('/').substringAfterLast('\\')
+                        .take(180).replace(Regex("[^a-zA-Z0-9._ -]"), "_").ifBlank { "download" }
+                    val safeMime = mimeType.substringBefore(';').trim()
+                        .takeIf { it.matches(Regex("[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+")) }
+                        ?: "application/octet-stream"
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val values = ContentValues().apply {
+                            put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                            put(MediaStore.Downloads.MIME_TYPE, safeMime)
+                            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                        }
+                        savedUri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                            ?: throw IllegalStateException("Не удалось создать файл")
+                        contentResolver.openOutputStream(savedUri!!)?.use { it.write(bytes) }
+                            ?: throw IllegalStateException("Не удалось записать файл")
+                    } else {
+                        // MediaStore.Downloads was introduced in API 29. On older
+                        // Android versions use the app-specific Downloads directory
+                        // rather than requesting broad legacy storage permissions.
+                        val legacyDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
+                        if (!legacyDir.exists() && !legacyDir.mkdirs()) {
+                            throw IllegalStateException("Не удалось создать папку загрузок")
+                        }
+                        java.io.File(legacyDir, safeName).outputStream().use { it.write(bytes) }
                     }
-                    val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: throw IllegalStateException("Не удалось создать файл")
-                    contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: throw IllegalStateException("Не удалось записать файл")
                     runOnUiThread { Toast.makeText(this@MainActivity, "Файл сохранён: $safeName", Toast.LENGTH_LONG).show() }
                 } catch (e: Exception) {
+                    savedUri?.let { runCatching { contentResolver.delete(it, null, null) } }
                     runOnUiThread { Toast.makeText(this@MainActivity, "Ошибка сохранения: " + e.localizedMessage, Toast.LENGTH_LONG).show() }
                 }
             }.start()
@@ -993,14 +1039,15 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (resultCode != Activity.RESULT_OK || data?.data == null) {
+        if (resultCode != Activity.RESULT_OK || data == null ||
+            (data.data == null && data.clipData == null)) {
             if (requestCode == fileChooserRequest) {
                 fileChooserCallback?.onReceiveValue(null)
                 fileChooserCallback = null
             }
             return
         }
-        val uri = data.data!!
+        val uri = data.data ?: data.clipData!!.getItemAt(0).uri
         when (requestCode) {
             fileChooserRequest -> {
                 val callback = fileChooserCallback ?: return
@@ -1136,6 +1183,9 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        fileChooserCallback?.onReceiveValue(null)
+        fileChooserCallback = null
+        currentPageUrl = null
         if (::webView.isInitialized) {
             webView.stopLoading()
             webView.destroy()
@@ -1148,16 +1198,13 @@ class MainActivity : Activity() {
           var marker = document.createElement('meta');
           marker.id = 'aiweb-preload-hints';
           document.head.appendChild(marker);
+          // DNS hints are lightweight; opening four speculative TLS connections
+          // on every page can waste radio time, sockets and battery.
           ['https://chatgpt.com', 'https://www.google.com', 'https://chat.deepseek.com', 'https://grok.com'].forEach(function(origin) {
             var dns = document.createElement('link');
             dns.rel = 'dns-prefetch';
             dns.href = origin;
             document.head.appendChild(dns);
-            var pre = document.createElement('link');
-            pre.rel = 'preconnect';
-            pre.href = origin;
-            pre.crossOrigin = 'anonymous';
-            document.head.appendChild(pre);
           });
         })();
     """.trimIndent()

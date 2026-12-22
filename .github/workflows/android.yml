@@ -1,6 +1,8 @@
 name: Build Android APK
 on:
   push:
+    branches: [main, 'audit/**']
+  pull_request:
     branches: [main]
   workflow_dispatch:
 permissions:
@@ -29,6 +31,17 @@ jobs:
           test -n "$KEYSTORE_BASE64" || (echo "Missing AIWEB_KEYSTORE_BASE64 repository secret" && exit 1)
           echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/aiweb-release.jks"
           echo "AIWEB_KEYSTORE_PATH=$RUNNER_TEMP/aiweb-release.jks" >> "$GITHUB_ENV"
+      - name: Run Android lint and unit tests
+        run: gradle --no-daemon lint testDebugUnitTest
+      - name: Verify release signing secrets
+        env:
+          AIWEB_KEYSTORE_PASSWORD: ${{ secrets.AIWEB_KEYSTORE_PASSWORD }}
+          AIWEB_KEY_PASSWORD: ${{ secrets.AIWEB_KEY_PASSWORD }}
+          AIWEB_KEY_ALIAS: ${{ secrets.AIWEB_KEY_ALIAS }}
+        run: |
+          test -n "$AIWEB_KEYSTORE_PASSWORD" || (echo "Missing AIWEB_KEYSTORE_PASSWORD" && exit 1)
+          test -n "$AIWEB_KEY_PASSWORD" || (echo "Missing AIWEB_KEY_PASSWORD" && exit 1)
+          test -n "$AIWEB_KEY_ALIAS" || (echo "Missing AIWEB_KEY_ALIAS" && exit 1)
       - name: Build signed release APK
         env:
           AIWEB_KEYSTORE_PASSWORD: ${{ secrets.AIWEB_KEYSTORE_PASSWORD }}
@@ -40,11 +53,11 @@ jobs:
           APK=app/build/outputs/apk/release/app-release.apk
           test -f "$APK"
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
-          cp "$APK" AI-Web-1.0.apk
+          cp "$APK" AI-Web-1.4.apk
       - name: Upload signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: AI-Web-1.0-signed
-          path: AI-Web-1.0.apk
+          name: AI-Web-1.4-signed
+          path: AI-Web-1.4.apk
           if-no-files-found: error
           retention-days: 30
