@@ -172,7 +172,7 @@ class MainActivity : Activity() {
         setContentView(splash)
     }
 
-    @OptIn(WebViewCompat.ExperimentalAsyncStartUp::class)
+    @androidx.annotation.OptIn(markerClass = [WebViewCompat.ExperimentalAsyncStartUp::class])
     private fun startWebViewInitialization() {
         val executor = Executors.newSingleThreadExecutor { task ->
             Thread(task, "AIWeb-WebView-startup").apply { priority = Thread.NORM_PRIORITY }
