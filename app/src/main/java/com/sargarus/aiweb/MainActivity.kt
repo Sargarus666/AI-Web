@@ -7,6 +7,8 @@ import android.app.DownloadManager
 import android.content.Intent
 import android.content.Context
 import android.content.ContentValues
+import android.content.ClipboardManager
+import android.content.ClipData
 import android.provider.MediaStore
 import android.util.Base64
 import android.net.Uri
@@ -325,6 +327,10 @@ class MainActivity : Activity() {
             setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
                 enqueueDownload(url, userAgent, contentDisposition, mimeType)
             })
+            setOnLongClickListener {
+                showWebContextMenu()
+                true
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 settings.forceDark = if (isDark()) android.webkit.WebSettings.FORCE_DARK_ON
                     else android.webkit.WebSettings.FORCE_DARK_OFF
@@ -1155,6 +1161,60 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
             Toast.makeText(this, "Не удалось открыть ссылку", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    /**
+     * Native long-press menu for links and images inside WebView.
+     * Image URLs are downloaded through DownloadManager so provider cookies
+     * and the WebView user-agent can be reused.
+     */
+    private fun showWebContextMenu() {
+        if (!::webView.isInitialized) return
+        val hit = webView.hitTestResult ?: return
+        val targetUrl = hit.extra?.trim()?.takeIf { it.isNotEmpty() } ?: return
+
+        val isImage = hit.type == WebView.HitTestResult.IMAGE_TYPE ||
+            hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
+        val isLink = hit.type == WebView.HitTestResult.ANCHOR_TYPE ||
+            hit.type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+            hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
+
+        if (!isImage && !isLink) return
+        val validWebUrl = runCatching {
+            val uri = Uri.parse(targetUrl)
+            (uri.scheme == "http" || uri.scheme == "https") && !uri.host.isNullOrBlank()
+        }.getOrDefault(false)
+
+        val actions = mutableListOf<String>()
+        if (isLink || isImage) actions.add("Копировать ссылку")
+        if (isImage) actions.add("Сохранить изображение")
+        if (actions.isEmpty()) return
+
+        AlertDialog.Builder(this)
+            .setItems(actions.toTypedArray()) { _, which ->
+                when (actions[which]) {
+                    "Копировать ссылку" -> copyToClipboard(targetUrl)
+                    "Сохранить изображение" -> {
+                        if (!validWebUrl) {
+                            Toast.makeText(this, "Сохранение доступно для обычных HTTP/HTTPS изображений", Toast.LENGTH_LONG).show()
+                        } else {
+                            enqueueDownload(
+                                targetUrl,
+                                webView.settings.userAgentString,
+                                null,
+                                "image/*"
+                            )
+                        }
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun copyToClipboard(value: String) {
+        val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Ссылка", value))
+        Toast.makeText(this, "Ссылка скопирована", Toast.LENGTH_SHORT).show()
     }
 
     private fun enqueueDownload(url: String, userAgent: String?, contentDisposition: String?, mimeType: String?) {
