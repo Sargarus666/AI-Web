@@ -1543,11 +1543,22 @@ class MainActivity : Activity() {
                     is Set<*> -> values.put(key, JSONArray(value.filterIsInstance<String>()))
                 }
             }
+            val customIcons = JSONObject()
+            readCustomServices().forEach { service ->
+                val iconName = service.optString("icon")
+                if (iconName.matches(Regex("[a-fA-F0-9-]+\\.png"))) {
+                    val iconFile = File(filesDir, "custom_ai_icons/$iconName")
+                    if (iconFile.isFile && iconFile.length() <= 1_500_000L) {
+                        customIcons.put(iconName, Base64.encodeToString(iconFile.readBytes(), Base64.NO_WRAP))
+                    }
+                }
+            }
             val backup = JSONObject()
                 .put("format", "aiweb-backup")
                 .put("version", 1)
                 .put("createdAt", System.currentTimeMillis())
                 .put("preferences", values)
+                .put("customIcons", customIcons)
             contentResolver.openOutputStream(uri, "wt")?.bufferedWriter(Charsets.UTF_8)?.use {
                 it.write(backup.toString(2))
             } ?: throw IllegalStateException("Не удалось открыть файл для записи")
@@ -1581,6 +1592,17 @@ class MainActivity : Activity() {
                         }
                     }
                     editor.commit()
+                    backup.optJSONObject("customIcons")?.let { icons ->
+                        val folder = File(filesDir, "custom_ai_icons").apply { mkdirs() }
+                        icons.keys().forEach { fileName ->
+                            if (fileName.matches(Regex("[a-fA-F0-9-]+\\.png"))) {
+                                runCatching {
+                                    val bytes = Base64.decode(icons.getString(fileName), Base64.DEFAULT)
+                                    if (bytes.size <= 1_500_000) File(folder, fileName).writeBytes(bytes)
+                                }
+                            }
+                        }
+                    }
                     Toast.makeText(this, "Копия восстановлена. Перезапустите AI Web для применения всех настроек.", Toast.LENGTH_LONG).show()
                     drawerContent(drawer.getChildAt(0) as ScrollView, mainDrawerContent())
                 } catch (e: Exception) {
