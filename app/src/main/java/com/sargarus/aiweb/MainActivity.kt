@@ -353,7 +353,9 @@ class MainActivity : Activity() {
         root.addView(scrim, FrameLayout.LayoutParams(-1, -1))
 
         drawer = buildDrawer()
-        drawerWidthPx = min(dp(336), resources.displayMetrics.widthPixels - dp(48))
+        val screenWidthDp = resources.configuration.screenWidthDp.takeIf { it > 0 }
+            ?: (resources.displayMetrics.widthPixels / resources.displayMetrics.density).toInt()
+        drawerWidthPx = dp(WindowLayout.drawerWidthDp(screenWidthDp))
         val drawerParams = FrameLayout.LayoutParams(drawerWidthPx, -1, Gravity.START)
         root.addView(drawer, drawerParams)
         drawer.translationX = -drawerWidthPx.toFloat()
