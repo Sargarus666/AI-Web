@@ -18,6 +18,9 @@ import android.webkit.DownloadListener
 import android.webkit.URLUtil
 import android.widget.Toast
 import android.graphics.Color
+import android.graphics.BitmapFactory
+import android.widget.EditText
+import java.io.File
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -97,6 +100,10 @@ class MainActivity : Activity() {
     private val homeUrl = "https://chatgpt.com/"
     private val googleAiModeUrl = "https://www.google.com/ai"
     private val bookmarksKey = "browser_bookmarks"
+    private val customServicesKey = "custom_ai_services"
+    private val customIconRequest = 4112
+    private var pendingCustomName: String? = null
+    private var pendingCustomUrl: String? = null
     private var drawerWidthPx = 0
     private var drawerOpen = false
     private var homeScreen: View? = null
@@ -375,7 +382,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(dp(24), dp(28), dp(24), dp(28))
-            setBackgroundColor(Color.BLACK)
+            setBackgroundColor(pageBackground())
         }
         page.addView(ImageView(this).apply {
             setImageResource(R.drawable.ic_aiweb)
@@ -386,13 +393,13 @@ class MainActivity : Activity() {
             text = "AI Web"
             textSize = 30f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(Color.WHITE)
+            setTextColor(foreground())
             gravity = Gravity.CENTER
         })
         page.addView(TextView(this).apply {
             text = "Выберите AI-сервис"
             textSize = 14f
-            setTextColor(0xFFAAAAAA.toInt())
+            setTextColor(muted())
             gravity = Gravity.CENTER
             setPadding(0, dp(7), 0, dp(28))
         })
@@ -403,39 +410,11 @@ class MainActivity : Activity() {
             Triple(R.drawable.ic_brand_grok, "Grok", "https://grok.com/")
         )
         services.forEach { (icon, title, url) ->
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(18), dp(13), dp(18), dp(13))
-                background = rounded(0xFF111111.toInt(), dp(18), dp(1), 0xFF303030.toInt())
-                isClickable = true
-                isFocusable = true
-                setOnClickListener { hideHomeScreen(); webView.loadUrl(url) }
-            }
-            card.addView(ImageView(this).apply {
-                setImageResource(icon)
-                // ChatGPT and DeepSeek assets are already white; normalize the
-                // Google AI and Grok assets here so no mark disappears on black.
-                if (icon == R.drawable.ic_brand_google || icon == R.drawable.ic_brand_grok) {
-                    setColorFilter(Color.WHITE)
-                } else {
-                    clearColorFilter()
-                }
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                contentDescription = title
-            }, LinearLayout.LayoutParams(dp(34), dp(34)).apply { rightMargin = dp(16) })
-            card.addView(TextView(this).apply {
-                text = title
-                textSize = 17f
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(Color.WHITE)
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-            card.addView(TextView(this).apply {
-                text = "›"
-                textSize = 28f
-                setTextColor(0xFFAAAAAA.toInt())
-            })
-            page.addView(card, LinearLayout.LayoutParams(-1, dp(68)).apply { bottomMargin = dp(10) })
+            addHomeServiceCard(page, title, url, iconRes = icon)
+        }
+        readCustomServices().forEach { service ->
+            addHomeServiceCard(page, service.optString("name"), service.optString("url"),
+                iconFile = service.optString("icon").takeIf { it.isNotBlank() })
         }
         return page
     }
@@ -489,6 +468,8 @@ class MainActivity : Activity() {
         content.addView(brandNavItem(R.drawable.ic_brand_google, "Google AI", "google.com/ai") { navigate(googleAiModeUrl) })
         content.addView(brandNavItem(R.drawable.ic_brand_deepseek, "DeepSeek", "chat.deepseek.com") { navigate("https://chat.deepseek.com/") })
         content.addView(brandNavItem(R.drawable.ic_brand_grok, "Grok", "grok.com") { navigate("https://grok.com/") })
+        readCustomServices().forEach { service -> content.addView(customServiceNavItem(service)) }
+        content.addView(navItem("＋", "Добавить свой ИИ", "Свой сайт появится здесь и на главном экране") { showAddCustomServiceDialog() })
         content.addView(label("БИБЛИОТЕКА"))
         content.addView(navItem(if (isBookmarked()) "★" else "☆",
             if (isBookmarked()) "Убрать из избранного" else "Добавить в избранное",
@@ -525,6 +506,10 @@ class MainActivity : Activity() {
         content.addView(themeOption("Monet", "Цвета Android", "monet"))
         content.addView(label("ЦВЕТ АКЦЕНТА"))
         content.addView(accentPalette())
+
+        content.addView(sectionTitle("МОИ ИИ-СЕРВИСЫ"))
+        content.addView(navItem("＋", "Добавить свой ИИ", "Название, адрес сайта и оригинальная иконка") { showAddCustomServiceDialog() })
+        readCustomServices().forEach { service -> content.addView(customServiceManageItem(service)) }
 
         content.addView(sectionTitle("РЕЗЕРВНОЕ КОПИРОВАНИЕ"))
         content.addView(navItem("↑", "Создать резервную копию", "Сохранить настройки и избранное в JSON-файл") {
@@ -1313,7 +1298,203 @@ class MainActivity : Activity() {
             }
             backupExportRequest -> writeBackup(uri)
             backupImportRequest -> readBackup(uri)
+            customIconRequest -> {
+                saveCustomService(pendingCustomName.orEmpty(), pendingCustomUrl.orEmpty(), uri)
+                pendingCustomName = null
+                pendingCustomUrl = null
+            }
         }
+    }
+
+    private fun readCustomServices(): MutableList<JSONObject> = runCatching {
+        val array = JSONArray(prefs.getString(customServicesKey, "[]") ?: "[]")
+        MutableList(array.length()) { array.getJSONObject(it) }
+            .filter { it.optString("name").isNotBlank() && WebSecurityPolicy.isSafeBookmarkUrl(it.optString("url")) }
+    }.getOrDefault(mutableListOf())
+
+    private fun saveCustomServices(items: List<JSONObject>) {
+        prefs.edit().putString(customServicesKey, JSONArray(items).toString()).apply()
+    }
+
+    private fun addHomeServiceCard(page: LinearLayout, title: String, url: String, iconRes: Int? = null, iconFile: String? = null) {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(13), dp(18), dp(13))
+            background = rounded(surface(), dp(18), dp(1), muted().withAlpha(70))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { hideHomeScreen(); webView.loadUrl(url) }
+        }
+        card.addView(ImageView(this).apply {
+            if (iconRes != null) setImageResource(iconRes)
+            else if (iconFile != null) {
+                val file = File(filesDir, "custom_ai_icons/$iconFile")
+                if (file.exists()) setImageBitmap(BitmapFactory.decodeFile(file.absolutePath))
+            }
+            setColorFilter(foreground())
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = title
+        }, LinearLayout.LayoutParams(dp(34), dp(34)).apply { rightMargin = dp(16) })
+        card.addView(TextView(this).apply {
+            text = title; textSize = 17f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(foreground())
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        card.addView(TextView(this).apply {
+            text = "›"; textSize = 28f; setTextColor(muted())
+        })
+        page.addView(card, LinearLayout.LayoutParams(-1, dp(68)).apply { bottomMargin = dp(10) })
+    }
+
+    private fun customServiceNavItem(service: JSONObject): View {
+        val name = service.optString("name")
+        val url = service.optString("url")
+        val iconName = service.optString("icon")
+        val item = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { navigate(url) }
+        }
+        item.addView(ImageView(this).apply {
+            val file = File(filesDir, "custom_ai_icons/$iconName")
+            if (iconName.isNotBlank() && file.exists()) setImageBitmap(BitmapFactory.decodeFile(file.absolutePath))
+            else setImageResource(R.drawable.ic_aiweb)
+            setColorFilter(foreground())
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { rightMargin = dp(10) })
+        val labels = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        labels.addView(TextView(this).apply {
+            text = name; textSize = 14f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(foreground())
+        })
+        labels.addView(TextView(this).apply { text = Uri.parse(url).host ?: url; textSize = 11f; setTextColor(muted()) })
+        item.addView(labels)
+        item.layoutParams = LinearLayout.LayoutParams(-1, dp(54))
+        return item
+    }
+
+    private fun customServiceManageItem(service: JSONObject): View {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        row.addView(customServiceNavItem(service), LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(TextView(this).apply {
+            text = "✎"; textSize = 21f; gravity = Gravity.CENTER; setTextColor(muted())
+            setOnClickListener { showEditCustomServiceDialog(service) }
+        }, LinearLayout.LayoutParams(dp(42), dp(52)))
+        row.addView(TextView(this).apply {
+            text = "×"; textSize = 23f; gravity = Gravity.CENTER; setTextColor(muted())
+            setOnClickListener {
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Удалить " + service.optString("name") + "?")
+                    .setMessage("Сервис исчезнет из бокового меню и с главного экрана.")
+                    .setNegativeButton("Отмена", null)
+                    .setPositiveButton("Удалить") { _, _ ->
+                        saveCustomServices(readCustomServices().filterNot { it.optString("id") == service.optString("id") })
+                        service.optString("icon").takeIf { it.isNotBlank() }?.let { File(filesDir, "custom_ai_icons/$it").delete() }
+                        refreshServiceViews()
+                    }.show()
+            }
+        }, LinearLayout.LayoutParams(dp(42), dp(52)))
+        return row
+    }
+
+    private fun refreshServiceViews() {
+        if (::drawer.isInitialized) {
+            val scroll = drawer.getChildAt(0) as? ScrollView
+            if (scroll != null) drawerContent(scroll, mainDrawerContent())
+        }
+        if (::root.isInitialized && homeScreen != null) {
+            val visibility = homeScreen?.visibility ?: View.VISIBLE
+            root.removeView(homeScreen)
+            homeScreen = buildHomeScreen()
+            root.addView(homeScreen, FrameLayout.LayoutParams(-1, -1))
+            homeScreen?.visibility = visibility
+        }
+    }
+
+    private fun showAddCustomServiceDialog() = showCustomServiceDialog(null)
+    private fun showEditCustomServiceDialog(service: JSONObject) = showCustomServiceDialog(service)
+
+    private fun showCustomServiceDialog(existing: JSONObject?) {
+        val nameInput = EditText(this).apply {
+            hint = "Например, Claude"; setText(existing?.optString("name") ?: ""); singleLine = true
+        }
+        val urlInput = EditText(this).apply {
+            hint = "https://example.com"; setText(existing?.optString("url") ?: ""); singleLine = true
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(8), dp(22), 0)
+            addView(nameInput); addView(urlInput)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(if (existing == null) "Добавить свой ИИ" else "Изменить ИИ-сервис")
+            .setView(box).setNegativeButton("Отмена", null)
+            .setNeutralButton("Выбрать иконку", null)
+            .setPositiveButton(if (existing == null) "Добавить" else "Сохранить", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                val name = nameInput.text.toString().trim()
+                val url = normalizeCustomServiceUrl(urlInput.text.toString().trim())
+                if (name.isBlank() || url == null) {
+                    Toast.makeText(this, "Сначала укажи название и корректный адрес сайта", Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+                pendingCustomName = name; pendingCustomUrl = url
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "image/*" }
+                startActivityForResult(intent, customIconRequest)
+                dialog.dismiss()
+            }
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val name = nameInput.text.toString().trim()
+                val url = normalizeCustomServiceUrl(urlInput.text.toString().trim())
+                if (name.isBlank() || url == null) {
+                    Toast.makeText(this, "Укажи название и корректный адрес сайта", Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+                saveCustomService(name, url, null, existing)
+                dialog.dismiss()
+            }
+        }
+        dialog.show()
+    }
+
+    private fun normalizeCustomServiceUrl(raw: String): String? {
+        val candidate = if (raw.startsWith("http://", true) || raw.startsWith("https://", true)) raw else "https://$raw"
+        val uri = runCatching { Uri.parse(candidate) }.getOrNull() ?: return null
+        return candidate.takeIf { (uri.scheme == "http" || uri.scheme == "https") && !uri.host.isNullOrBlank() }
+    }
+
+    private fun saveCustomService(name: String, url: String, iconUri: Uri?, existing: JSONObject? = null) {
+        if (name.isBlank() || normalizeCustomServiceUrl(url) == null) return
+        val services = readCustomServices()
+        val id = existing?.optString("id")?.takeIf { it.isNotBlank() } ?: java.util.UUID.randomUUID().toString()
+        val oldIcon = existing?.optString("icon").orEmpty()
+        var iconName = oldIcon
+        if (iconUri != null) {
+            runCatching {
+                val folder = File(filesDir, "custom_ai_icons").apply { mkdirs() }
+                iconName = "$id.png"
+                contentResolver.openInputStream(iconUri)?.use { input ->
+                    File(folder, iconName).outputStream().use { output -> input.copyTo(output) }
+                } ?: throw IllegalStateException("Не удалось прочитать изображение")
+            }.onFailure {
+                Toast.makeText(this, "Не удалось сохранить иконку: " + it.localizedMessage, Toast.LENGTH_LONG).show()
+                return
+            }
+        }
+        val updated = JSONObject().put("id", id).put("name", name)
+            .put("url", normalizeCustomServiceUrl(url)).put("icon", iconName)
+        val index = services.indexOfFirst { it.optString("id") == id }
+        if (index >= 0) services[index] = updated else services.add(updated)
+        saveCustomServices(services)
+        Toast.makeText(this, if (existing == null) "ИИ-сервис добавлен" else "Изменения сохранены", Toast.LENGTH_SHORT).show()
+        refreshServiceViews()
     }
 
     private val backupExportRequest = 4110
