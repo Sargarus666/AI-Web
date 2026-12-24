@@ -419,7 +419,7 @@ class MainActivity : Activity() {
         }
         return ScrollView(this).apply {
             isFillViewport = true
-            addView(page, ScrollView.LayoutParams(-1, -2))
+            addView(page, ViewGroup.LayoutParams(-1, -2))
             setBackgroundColor(pageBackground())
         }
     }
@@ -1320,8 +1320,8 @@ class MainActivity : Activity() {
 
     private fun readCustomServices(): MutableList<JSONObject> = runCatching {
         val array = JSONArray(prefs.getString(customServicesKey, "[]") ?: "[]")
-        MutableList(array.length()) { array.getJSONObject(it) }
-            .filter { it.optString("name").isNotBlank() && WebSecurityPolicy.isSafeBookmarkUrl(it.optString("url")) }
+        (0 until array.length()).map { array.getJSONObject(it) }
+            .filter { it.optString("name").isNotBlank() && WebSecurityPolicy.isSafeBookmarkUrl(it.optString("url")) }.toMutableList()
     }.getOrDefault(mutableListOf())
 
     private fun saveCustomServices(items: List<JSONObject>) {
@@ -1433,10 +1433,10 @@ class MainActivity : Activity() {
 
     private fun showCustomServiceDialog(existing: JSONObject?) {
         val nameInput = EditText(this).apply {
-            hint = "Например, Claude"; setText(existing?.optString("name") ?: ""); singleLine = true
+            hint = "Например, Claude"; setText(existing?.optString("name") ?: ""); setSingleLine(true)
         }
         val urlInput = EditText(this).apply {
-            hint = "https://example.com"; setText(existing?.optString("url") ?: ""); singleLine = true
+            hint = "https://example.com"; setText(existing?.optString("url") ?: ""); setSingleLine(true)
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
         }
         val box = LinearLayout(this).apply {
