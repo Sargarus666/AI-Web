@@ -104,6 +104,7 @@ class MainActivity : Activity() {
     private val customIconRequest = 4112
     private var pendingCustomName: String? = null
     private var pendingCustomUrl: String? = null
+    private var pendingCustomExistingJson: String? = null
     private var drawerWidthPx = 0
     private var drawerOpen = false
     private var homeScreen: View? = null
@@ -416,7 +417,11 @@ class MainActivity : Activity() {
             addHomeServiceCard(page, service.optString("name"), service.optString("url"),
                 iconFile = service.optString("icon").takeIf { it.isNotBlank() })
         }
-        return page
+        return ScrollView(this).apply {
+            isFillViewport = true
+            addView(page, ScrollView.LayoutParams(-1, -2))
+            setBackgroundColor(pageBackground())
+        }
     }
 
     private fun showHomeScreen() {
@@ -1282,6 +1287,11 @@ class MainActivity : Activity() {
                 fileChooserCallback?.onReceiveValue(null)
                 fileChooserCallback = null
             }
+            if (requestCode == customIconRequest) {
+                pendingCustomName = null
+                pendingCustomUrl = null
+                pendingCustomExistingJson = null
+            }
             return
         }
         val uri = data.data ?: data.clipData!!.getItemAt(0).uri
@@ -1299,9 +1309,11 @@ class MainActivity : Activity() {
             backupExportRequest -> writeBackup(uri)
             backupImportRequest -> readBackup(uri)
             customIconRequest -> {
-                saveCustomService(pendingCustomName.orEmpty(), pendingCustomUrl.orEmpty(), uri)
+                val existing = pendingCustomExistingJson?.let { runCatching { JSONObject(it) }.getOrNull() }
+                saveCustomService(pendingCustomName.orEmpty(), pendingCustomUrl.orEmpty(), uri, existing)
                 pendingCustomName = null
                 pendingCustomUrl = null
+                pendingCustomExistingJson = null
             }
         }
     }
@@ -1446,6 +1458,7 @@ class MainActivity : Activity() {
                     return@setOnClickListener
                 }
                 pendingCustomName = name; pendingCustomUrl = url
+                pendingCustomExistingJson = existing?.toString()
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "image/*" }
                 startActivityForResult(intent, customIconRequest)
                 dialog.dismiss()
