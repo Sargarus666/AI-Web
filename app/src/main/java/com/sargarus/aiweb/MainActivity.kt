@@ -1213,7 +1213,6 @@ class MainActivity : Activity() {
         override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
 
         override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-            val selectedText = webView.hitTestResult?.extra
             return when (item.itemId) {
                 0xA101 -> {
                     // Read the actual selected text from the page; hitTestResult is
@@ -1228,8 +1227,8 @@ class MainActivity : Activity() {
                             val search = Uri.encode(text)
                             webView.loadUrl("https://www.google.com/search?q=$search")
                         }
+                        mode.finish()
                     }
-                    mode.finish()
                     true
                 }
                 0xA102 -> {
@@ -1246,8 +1245,8 @@ class MainActivity : Activity() {
                             }
                             startActivity(Intent.createChooser(send, "Поделиться текстом"))
                         }
+                        mode.finish()
                     }
-                    mode.finish()
                     true
                 }
                 else -> false
