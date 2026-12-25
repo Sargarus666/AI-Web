@@ -520,27 +520,66 @@ class MainActivity : Activity() {
                 setTextColor(foreground()); setPadding(dp(12), dp(2), 0, dp(2))
             })
         })
-        content.addView(label("ПРОСТРАНСТВО"))
-        content.addView(navItem("⌂", "Выбор сервиса", "Вернуться на главный экран") { showHomeScreen() })
+        content.addView(label("ИИ-СЕРВИСЫ"))
         content.addView(brandNavItem(R.drawable.ic_brand_chatgpt, "ChatGPT", "chatgpt.com") { navigate(homeUrl) })
         content.addView(brandNavItem(R.drawable.ic_brand_google, "Google AI", "google.com/ai") { navigate(googleAiModeUrl) })
         content.addView(brandNavItem(R.drawable.ic_brand_deepseek, "DeepSeek", "chat.deepseek.com") { navigate("https://chat.deepseek.com/") })
         content.addView(brandNavItem(R.drawable.ic_brand_grok, "Grok", "grok.com") { navigate("https://grok.com/") })
-        readCustomServices().forEach { service -> content.addView(customServiceNavItem(service)) }
-        content.addView(navItem("＋", "Добавить свой ИИ", "Свой сайт появится здесь и на главном экране") { showAddCustomServiceDialog() })
-        content.addView(label("БИБЛИОТЕКА"))
+
+        content.addView(label("МОИ ИИ"))
+        content.addView(navItem("◉", "Мои ИИ", "Выбор сервиса и управление своими ИИ") {
+            showMyAiInDrawer()
+        })
+
+        content.addView(label("ИЗБРАННОЕ"))
         content.addView(navItem(if (isBookmarked()) "★" else "☆",
             if (isBookmarked()) "Убрать из избранного" else "Добавить в избранное",
             "Сохранить открытую страницу") { addBookmark() })
         content.addView(navItem("★", "Избранное", "${readBookmarks().size} сохранённых страниц") {
             showBookmarksInDrawer()
         })
-        content.addView(navItem("↓", "Скачанные файлы", "Загрузки устройства") {
+
+        content.addView(label("ЗАГРУЗКИ"))
+        content.addView(navItem("↓", "Загрузки", "Файлы, сохранённые на устройстве") {
             showDownloadsInDrawer()
         })
         content.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
         content.addView(navItem("⚙", "Настройки", "Внешний вид и оформление") { showSettingsInDrawer() })
         return content
+    }
+
+    private fun showMyAiInDrawer() {
+        val scroll = drawer.getChildAt(0) as? ScrollView ?: return
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(navItem("‹", "Назад", "Главное меню") {
+            drawerContent(scroll, mainDrawerContent())
+        })
+        content.addView(TextView(this).apply {
+            text = "Мои ИИ"
+            textSize = 25f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(foreground())
+            setPadding(dp(4), dp(16), dp(4), dp(12))
+        })
+        content.addView(navItem("⌂", "Выбор сервиса", "Открыть стартовую страницу с ИИ-сервисами") {
+            closeDrawer()
+            showHomeScreen()
+        })
+        content.addView(navItem("＋", "Добавить свой ИИ", "Название, адрес сайта и иконка") {
+            showAddCustomServiceDialog()
+        })
+        val services = readCustomServices()
+        if (services.isEmpty()) {
+            content.addView(TextView(this).apply {
+                text = "Здесь появятся добавленные тобой ИИ-сервисы."
+                textSize = 13f
+                setTextColor(muted())
+                setPadding(dp(8), dp(12), dp(8), dp(12))
+            })
+        } else {
+            services.forEach { service -> content.addView(customServiceManageItem(service)) }
+        }
+        drawerContent(scroll, content)
     }
 
     private fun drawerContent(scroll: ScrollView, content: View) {
@@ -564,10 +603,6 @@ class MainActivity : Activity() {
         content.addView(themeOption("Monet", "Цвета Android", "monet"))
         content.addView(label("ЦВЕТ АКЦЕНТА"))
         content.addView(accentPalette())
-
-        content.addView(sectionTitle("МОИ ИИ-СЕРВИСЫ"))
-        content.addView(navItem("＋", "Добавить свой ИИ", "Название, адрес сайта и оригинальная иконка") { showAddCustomServiceDialog() })
-        readCustomServices().forEach { service -> content.addView(customServiceManageItem(service)) }
 
         content.addView(sectionTitle("РЕЗЕРВНОЕ КОПИРОВАНИЕ"))
         content.addView(navItem("↑", "Создать резервную копию", "Сохранить настройки и избранное в JSON-файл") {
