@@ -18,6 +18,7 @@ import android.webkit.DownloadListener
 import android.webkit.URLUtil
 import android.widget.Toast
 import android.graphics.Color
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.widget.EditText
 import java.io.File
@@ -1379,11 +1380,8 @@ class MainActivity : Activity() {
         }
         card.addView(ImageView(this).apply {
             if (iconRes != null) setImageResource(iconRes)
-            else if (iconFile != null) {
-                val file = File(filesDir, "custom_ai_icons/$iconFile")
-                if (file.exists()) setImageBitmap(BitmapFactory.decodeFile(file.absolutePath))
-            }
-            setColorFilter(foreground())
+            else if (iconFile != null) setCustomServiceIcon(this, iconFile)
+            if (iconRes != null) setColorFilter(foreground())
             scaleType = ImageView.ScaleType.FIT_CENTER
             contentDescription = title
         }, LinearLayout.LayoutParams(dp(34), dp(34)).apply { rightMargin = dp(16) })
@@ -1411,10 +1409,11 @@ class MainActivity : Activity() {
             setOnClickListener { navigate(url) }
         }
         item.addView(ImageView(this).apply {
-            val file = File(filesDir, "custom_ai_icons/$iconName")
-            if (iconName.isNotBlank() && file.exists()) setImageBitmap(BitmapFactory.decodeFile(file.absolutePath))
-            else setImageResource(R.drawable.ic_aiweb)
-            setColorFilter(foreground())
+            if (iconName.isNotBlank()) setCustomServiceIcon(this, iconName)
+            else {
+                setImageResource(R.drawable.ic_aiweb)
+                setColorFilter(foreground())
+            }
             scaleType = ImageView.ScaleType.FIT_CENTER
         }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { rightMargin = dp(10) })
         val labels = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -1522,6 +1521,89 @@ class MainActivity : Activity() {
         return candidate.takeIf { (uri.scheme == "http" || uri.scheme == "https") && !uri.host.isNullOrBlank() }
     }
 
+    /**
+     * Normalizes user-selected icons to PNG and removes a flat opaque border/background
+     * sampled from the four corners. This prevents a white/black image rectangle from
+     * being recolored together with the actual logo.
+     */
+    private fun readCustomIcon(uri: Uri): Bitmap {
+        val decoded = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+            ?: throw IllegalStateException("Не удалось прочитать изображение")
+        val maxSide = 256
+        val scale = min(1f, maxSide.toFloat() / max(decoded.width, decoded.height).toFloat())
+        val scaled = if (scale < 1f) {
+            Bitmap.createScaledBitmap(decoded, (decoded.width * scale).toInt().coerceAtLeast(1),
+                (decoded.height * scale).toInt().coerceAtLeast(1), true)
+        } else decoded
+        val bitmap = scaled.copy(Bitmap.Config.ARGB_8888, true)
+            ?: throw IllegalStateException("Не удалось обработать изображение")
+        if (bitmap !== decoded && bitmap !== scaled) decoded.recycle()
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w < 2 || h < 2) return bitmap
+
+        val corners = intArrayOf(
+            bitmap.getPixel(0, 0), bitmap.getPixel(w - 1, 0),
+            bitmap.getPixel(0, h - 1), bitmap.getPixel(w - 1, h - 1)
+        )
+        val opaqueCorners = corners.all { Color.alpha(it) >= 240 }
+        val avgR = corners.map { Color.red(it) }.average().toInt()
+        val avgG = corners.map { Color.green(it) }.average().toInt()
+        val avgB = corners.map { Color.blue(it) }.average().toInt()
+        val cornerSpread = corners.maxOf { c ->
+            kotlin.math.abs(Color.red(c) - avgR) +
+                kotlin.math.abs(Color.green(c) - avgG) +
+                kotlin.math.abs(Color.blue(c) - avgB)
+        }
+
+        // Only key out a clearly uniform, opaque corner color; leave photographs,
+        // gradients and already-transparent logos untouched.
+        if (opaqueCorners && cornerSpread <= 105) {
+            val bg = Color.rgb(avgR, avgG, avgB)
+            for (y in 0 until h) for (x in 0 until w) {
+                val pixel = bitmap.getPixel(x, y)
+                if (Color.alpha(pixel) < 8) continue
+                val distance = kotlin.math.abs(Color.red(pixel) - Color.red(bg)) +
+                    kotlin.math.abs(Color.green(pixel) - Color.green(bg)) +
+                    kotlin.math.abs(Color.blue(pixel) - Color.blue(bg))
+                when {
+                    distance <= 72 -> bitmap.setPixel(x, y, Color.TRANSPARENT)
+                    distance < 150 -> {
+                        val alpha = ((distance - 72) * 255 / 78).coerceIn(0, 255)
+                        bitmap.setPixel(x, y, Color.argb(alpha, Color.red(pixel), Color.green(pixel), Color.blue(pixel)))
+                    }
+                }
+            }
+        }
+        if (scaled !== decoded) scaled.recycle()
+        if (decoded !== bitmap && decoded !== scaled) decoded.recycle()
+        return bitmap
+    }
+
+    private fun setCustomServiceIcon(view: ImageView, iconName: String) {
+        val file = File(filesDir, "custom_ai_icons/$iconName")
+        val bitmap = if (file.isFile) runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull() else null
+        if (bitmap == null) {
+            view.setImageResource(R.drawable.ic_aiweb)
+            view.setColorFilter(foreground())
+            return
+        }
+        view.setImageBitmap(bitmap)
+        // Tint only images with transparency (the logo silhouette), never an opaque
+        // rectangular background. Opaque artwork is preserved as selected.
+        var hasTransparentPixel = false
+        loop@ for (y in 0 until bitmap.height step 4) {
+            for (x in 0 until bitmap.width step 4) {
+                if (Color.alpha(bitmap.getPixel(x, y)) < 250) {
+                    hasTransparentPixel = true
+                    break@loop
+                }
+            }
+        }
+        if (hasTransparentPixel) view.setColorFilter(foreground()) else view.clearColorFilter()
+        view.scaleType = ImageView.ScaleType.FIT_CENTER
+    }
+
     private fun saveCustomService(name: String, url: String, iconUri: Uri?, existing: JSONObject? = null) {
         if (name.isBlank() || normalizeCustomServiceUrl(url) == null) return
         val services = readCustomServices()
@@ -1532,9 +1614,12 @@ class MainActivity : Activity() {
             runCatching {
                 val folder = File(filesDir, "custom_ai_icons").apply { mkdirs() }
                 iconName = "$id.png"
-                contentResolver.openInputStream(iconUri)?.use { input ->
-                    File(folder, iconName).outputStream().use { output -> input.copyTo(output) }
-                } ?: throw IllegalStateException("Не удалось прочитать изображение")
+                val normalized = readCustomIcon(iconUri)
+                File(folder, iconName).outputStream().use { output ->
+                    if (!normalized.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                        throw IllegalStateException("Не удалось сохранить PNG-иконку")
+                    }
+                }
             }.onFailure {
                 Toast.makeText(this, "Не удалось сохранить иконку: " + it.localizedMessage, Toast.LENGTH_LONG).show()
                 return
