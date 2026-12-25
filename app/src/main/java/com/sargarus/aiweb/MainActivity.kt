@@ -30,6 +30,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.WindowInsets
 import android.view.animation.DecelerateInterpolator
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -164,6 +165,7 @@ class MainActivity : Activity() {
         window.statusBarColor = bg
         window.navigationBarColor = bg
         val splash = FrameLayout(this).apply { setBackgroundColor(bg) }
+        configureWindowInsets(splash, bg)
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -242,14 +244,8 @@ class MainActivity : Activity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun buildInterface() {
         val bg = pageBackground()
-        window.statusBarColor = bg
-        window.navigationBarColor = bg
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            window.decorView.systemUiVisibility = if (isDark()) 0 else
-                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-        }
-
         root = FrameLayout(this).apply { setBackgroundColor(bg) }
+        configureWindowInsets(root, bg)
         webView = WebView(this).apply {
             setBackgroundColor(if (isDark()) Color.BLACK else Color.WHITE)
             settings.javaScriptEnabled = true
@@ -377,6 +373,48 @@ class MainActivity : Activity() {
         drawer.isClickable = true
         drawer.isFocusable = true
         setContentView(root)
+    }
+
+    /**
+     * Draws the app background behind system bars while keeping all interactive
+     * content inside the safe area. The IME is included so bottom controls remain
+     * reachable when the keyboard is open. Older Android versions keep decor fitting.
+     */
+    private fun configureWindowInsets(target: View, background: Int) {
+        window.decorView.systemUiVisibility = if (isDark()) 0 else
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false)
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = Color.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isStatusBarContrastEnforced = false
+                window.isNavigationBarContrastEnforced = false
+            }
+
+            val initialLeft = target.paddingLeft
+            val initialTop = target.paddingTop
+            val initialRight = target.paddingRight
+            val initialBottom = target.paddingBottom
+            target.setOnApplyWindowInsetsListener { view, insets ->
+                val safe = insets.getInsets(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+                )
+                val ime = insets.getInsets(WindowInsets.Type.ime())
+                view.setPadding(
+                    initialLeft + safe.left,
+                    initialTop + safe.top,
+                    initialRight + safe.right,
+                    initialBottom + max(safe.bottom, ime.bottom)
+                )
+                insets
+            }
+            target.requestApplyInsets()
+        } else {
+            window.statusBarColor = background
+            window.navigationBarColor = background
+        }
     }
 
     private fun buildHomeScreen(): View {
