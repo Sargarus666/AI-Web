@@ -15,8 +15,8 @@ android {
         applicationId = "com.sargarus.aiweb"
         minSdk = 23
         targetSdk = 35
-        versionCode = 11
-        versionName = "1.0"
+        versionCode = 12
+        versionName = "1.1"
     }
     val releaseStorePath = System.getenv("AIWEB_KEYSTORE_PATH")
     val releaseStorePassword = System.getenv("AIWEB_KEYSTORE_PASSWORD")
@@ -28,8 +28,6 @@ android {
 
     signingConfigs {
         create("release") {
-            // Keep lint and unit-test tasks runnable without release secrets.
-            // CI validates all values before assembling the release APK.
             if (releaseSigningConfigured) {
                 storeFile = file(releaseStorePath!!)
                 storePassword = releaseStorePassword!!
