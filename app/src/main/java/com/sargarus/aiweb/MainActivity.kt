@@ -28,6 +28,9 @@ import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -333,15 +336,18 @@ class MainActivity : Activity() {
             setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
                 enqueueDownload(url, userAgent, contentDisposition, mimeType)
             })
-            setOnLongClickListener {
-                showWebContextMenu()
-                true
+            // Keep WebView's native long-press handling: it is required for
+            // text selection, link previews and the standard selection toolbar.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                setCustomSelectionActionModeCallback(webSelectionActionModeCallback())
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 settings.forceDark = if (isDark()) android.webkit.WebSettings.FORCE_DARK_ON
                     else android.webkit.WebSettings.FORCE_DARK_OFF
             }
         }
+        registerForContextMenu(webView)
+
         // Keep the Android status bar and AI Web header clear. The refresh
         // gesture may start in the tall content band directly below the header.
         swipeRefresh = EdgeOnlySwipeRefreshLayout(this, dp(64), dp(208)).apply {
@@ -1190,6 +1196,93 @@ class MainActivity : Activity() {
             startActivity(Intent(Intent.ACTION_VIEW, uri))
         } catch (_: Exception) {
             Toast.makeText(this, "Не удалось открыть ссылку", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun webSelectionActionModeCallback() = object : ActionMode.Callback {
+        override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+            // WebView populates native Copy / Select all actions. Add browser-like
+            // actions without replacing or consuming the native text-selection flow.
+            menu.add(Menu.NONE, 0xA101, 90, "Поиск в интернете")
+                .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+            menu.add(Menu.NONE, 0xA102, 91, "Поделиться")
+                .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+            return true
+        }
+
+        override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
+
+        override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+            val selectedText = webView.hitTestResult?.extra
+            return when (item.itemId) {
+                0xA101 -> {
+                    // Read the actual selected text from the page; hitTestResult is
+                    // not populated for text selection, so use the JS selection API.
+                    webView.evaluateJavascript(
+                        "(function(){return window.getSelection ? window.getSelection().toString() : '';})()"
+                    ) { raw ->
+                        val text = runCatching {
+                            org.json.JSONTokener(raw ?: "\"\"").nextValue() as? String
+                        }.getOrNull().orEmpty().trim()
+                        if (text.isNotEmpty()) {
+                            val search = Uri.encode(text)
+                            webView.loadUrl("https://www.google.com/search?q=$search")
+                        }
+                    }
+                    mode.finish()
+                    true
+                }
+                0xA102 -> {
+                    webView.evaluateJavascript(
+                        "(function(){return window.getSelection ? window.getSelection().toString() : '';})()"
+                    ) { raw ->
+                        val text = runCatching {
+                            org.json.JSONTokener(raw ?: "\"\"").nextValue() as? String
+                        }.getOrNull().orEmpty().trim()
+                        if (text.isNotEmpty()) {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, text)
+                            }
+                            startActivity(Intent.createChooser(send, "Поделиться текстом"))
+                        }
+                    }
+                    mode.finish()
+                    true
+                }
+                else -> false
+            }
+        }
+
+        override fun onDestroyActionMode(mode: ActionMode) = Unit
+    }
+
+    override fun onCreateContextMenu(menu: Menu, v: View, menuInfo: android.view.ContextMenu.ContextMenuInfo?) {
+        super.onCreateContextMenu(menu, v, menuInfo)
+        if (v !== webView) return
+        val hit = webView.hitTestResult ?: return
+        val targetUrl = hit.extra?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val isImage = hit.type == WebView.HitTestResult.IMAGE_TYPE ||
+            hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
+        val isLink = hit.type == WebView.HitTestResult.ANCHOR_TYPE ||
+            hit.type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+            hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
+        if (!isImage && !isLink) return
+        menu.setHeaderTitle(if (isImage) "Изображение" else "Ссылка")
+        if (isLink || isImage) menu.add("Копировать ссылку").setOnMenuItemClickListener {
+            copyToClipboard(targetUrl); true
+        }
+        if (isImage) menu.add("Сохранить изображение").setOnMenuItemClickListener {
+            val uri = runCatching { Uri.parse(targetUrl) }.getOrNull()
+            if (uri != null && (uri.scheme == "http" || uri.scheme == "https") && !uri.host.isNullOrBlank()) {
+                enqueueDownload(targetUrl, webView.settings.userAgentString, null, "image/*")
+            } else {
+                Toast.makeText(this, "Сохранение доступно для HTTP/HTTPS изображений", Toast.LENGTH_LONG).show()
+            }
+            true
+        }
+        if (isLink) menu.add("Открыть ссылку").setOnMenuItemClickListener {
+            webView.loadUrl(targetUrl); true
         }
     }
 
