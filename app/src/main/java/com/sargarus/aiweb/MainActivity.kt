@@ -604,6 +604,10 @@ class MainActivity : Activity() {
         content.addView(label("ЦВЕТ АКЦЕНТА"))
         content.addView(accentPalette())
 
+        content.addView(sectionTitle("МОИ ИИ-СЕРВИСЫ"))
+        content.addView(navItem("＋", "Добавить свой ИИ", "Название, адрес сайта и оригинальная иконка") { showAddCustomServiceDialog() })
+        readCustomServices().forEach { service -> content.addView(customServiceManageItem(service)) }
+
         content.addView(sectionTitle("РЕЗЕРВНОЕ КОПИРОВАНИЕ"))
         content.addView(navItem("↑", "Создать резервную копию", "Сохранить настройки и избранное в JSON-файл") {
             exportBackup()
