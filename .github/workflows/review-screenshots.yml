@@ -23,6 +23,8 @@ jobs:
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
       - name: Build debug APK
         run: gradle --no-daemon :app:assembleDebug
+      - name: Enable software CPU emulation when KVM is unavailable
+        run: echo "ANDROID_I_WANT_MY_TCG=yes" >> "$GITHUB_ENV"
       - name: Install and capture screens on Android 15
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -30,7 +32,8 @@ jobs:
           arch: x86_64
           profile: pixel_6
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 1024 -cores 2
+          emulator-boot-timeout: 900
           script: |
             mkdir -p screenshots
             adb install -r app/build/outputs/apk/debug/app-debug.apk
