@@ -339,7 +339,21 @@ class MainActivity : Activity() {
                     else android.webkit.WebSettings.FORCE_DARK_OFF
             }
         }
-        registerForContextMenu(webView)
+        // Open the custom menu only for links and images. For ordinary text,
+        // return false so Android WebView keeps its native text-selection flow.
+        webView.setOnLongClickListener {
+            val hit = webView.hitTestResult
+            val isContextTarget = hit.type == WebView.HitTestResult.IMAGE_TYPE ||
+                hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE ||
+                hit.type == WebView.HitTestResult.ANCHOR_TYPE ||
+                hit.type == WebView.HitTestResult.SRC_ANCHOR_TYPE
+            if (isContextTarget && !hit.extra.isNullOrBlank()) {
+                showWebContextMenu()
+                true
+            } else {
+                false
+            }
+        }
 
         // Keep the Android status bar and AI Web header clear. The refresh
         // gesture may start in the tall content band directly below the header.
