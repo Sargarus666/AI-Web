@@ -41,6 +41,8 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewStartUpConfig
 import androidx.webkit.WebViewStartUpResult
 import java.net.InetAddress
@@ -62,6 +64,9 @@ import kotlin.math.min
  * gestures stay with Android's system UI or the WebView.
  */
 private const val MAX_BLOB_BASE64_CHARS = 32_000_000
+
+internal fun shouldClearWebViewMemoryCache(trimLevel: Int): Boolean =
+    trimLevel >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
 
 private class EdgeOnlySwipeRefreshLayout(
     context: Context,
@@ -115,6 +120,8 @@ class MainActivity : Activity() {
     private var edgeDownY = 0f
     private var trackingEdgeSwipe = false
     @Volatile private var currentPageUrl: String? = null
+    private var pageLoadStartedAtMs: Long? = null
+    private var lastWebViewMemoryTrimAtMs = 0L
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private val fileChooserRequest = 4107
     private var pendingSavedState: Bundle? = null
@@ -249,9 +256,16 @@ class MainActivity : Activity() {
         configureWindowInsets(root, bg)
         webView = WebView(this).apply {
             setBackgroundColor(if (isDark()) Color.BLACK else Color.WHITE)
+            // Keep the renderer responsive while this WebView is visible, but let
+            // Android lower its priority when the app is showing the home screen.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+            }
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.loadsImagesAutomatically = true
+            settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
+            settings.mediaPlaybackRequiresUserGesture = true
             // Keep the original forced GPU layer enabled by default.
             // Users can switch to Android's standard WebView rendering in Settings.
             settings.javaScriptCanOpenWindowsAutomatically = false
@@ -264,6 +278,7 @@ class MainActivity : Activity() {
             settings.allowFileAccess = false
             settings.allowContentAccess = true
             settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            enableBackForwardCacheIfSupported(this)
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             addJavascriptInterface(DownloadBridge(), "AIWebNative")
@@ -309,11 +324,16 @@ class MainActivity : Activity() {
             webViewClient = object : WebViewClient() {
                 override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                     currentPageUrl = url
+                    pageLoadStartedAtMs = android.os.SystemClock.elapsedRealtime()
                     super.onPageStarted(view, url, favicon)
                 }
 
                 override fun onPageFinished(view: WebView, url: String) {
                     currentPageUrl = url
+                    pageLoadStartedAtMs?.let { started ->
+                        prefs.edit().putLong("diagnostics_last_load_ms", (android.os.SystemClock.elapsedRealtime() - started).coerceAtLeast(0L)).apply()
+                    }
+                    pageLoadStartedAtMs = null
                     super.onPageFinished(view, url)
                     if (::swipeRefresh.isInitialized) swipeRefresh.isRefreshing = false
                     view.evaluateJavascript(BLOB_DOWNLOAD_SCRIPT, null)
@@ -327,6 +347,14 @@ class MainActivity : Activity() {
                     }
                     currentPageUrl = null
                     openExternalLink(uri)
+                    return true
+                }
+
+                override fun onRenderProcessGone(
+                    view: WebView,
+                    detail: android.webkit.RenderProcessGoneDetail
+                ): Boolean {
+                    recoverFromRendererTermination(view)
                     return true
                 }
             }
@@ -387,6 +415,103 @@ class MainActivity : Activity() {
         drawer.isClickable = true
         drawer.isFocusable = true
         setContentView(root)
+    }
+
+    private fun showWebViewDiagnostics() {
+        val packageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { WebView.getCurrentWebViewPackage() }.getOrNull()
+        } else null
+        val memoryInfo = android.os.Debug.MemoryInfo()
+        runCatching { android.os.Debug.getMemoryInfo(memoryInfo) }
+        val runtime = Runtime.getRuntime()
+        val usedHeapMb = (runtime.totalMemory() - runtime.freeMemory()) / (1024L * 1024L)
+        val pssMb = memoryInfo.totalPss / 1024
+        val bfcacheSupported = WebViewFeature.isFeatureSupported(WebViewFeature.BACK_FORWARD_CACHE)
+        val rendererRestarts = prefs.getInt("diagnostics_renderer_restarts", 0)
+        val lastLoad = prefs.getLong("diagnostics_last_load_ms", -1L)
+        val gpuMode = if (::webView.isInitialized && webView.layerType == View.LAYER_TYPE_HARDWARE) {
+            "Аппаратный слой WebView"
+        } else {
+            "Стандартная отрисовка Android"
+        }
+        val report = TextView(this).apply {
+            textSize = 14f
+            setTextColor(foreground())
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+            text = buildString {
+                appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+                appendLine("Устройство: ${Build.MANUFACTURER} ${Build.MODEL}")
+                appendLine("WebView: ${packageInfo?.versionName ?: "недоступно"}")
+                appendLine("Пакет движка: ${packageInfo?.packageName ?: "не определён"}")
+                appendLine("Рендеринг: Chromium Blink")
+                appendLine("GPU: $gpuMode")
+                appendLine("BackForwardCache: ${if (bfcacheSupported) "поддерживается" else "не поддерживается"}")
+                appendLine("Память процесса (PSS): ${pssMb} МБ")
+                appendLine("Heap приложения: ${usedHeapMb} МБ")
+                appendLine("Последняя загрузка: ${if (lastLoad >= 0) "$lastLoad мс" else "пока нет данных"}")
+                appendLine("Перезапуски Renderer: $rendererRestarts")
+                appendLine("События нехватки памяти: ${prefs.getInt("diagnostics_memory_pressure_events", 0)}")
+                appendLine("Очистки кэша памяти WebView: ${prefs.getInt("diagnostics_webview_cache_trims", 0)}")
+                appendLine("Последний уровень trim: ${prefs.getInt("diagnostics_last_memory_trim_level", -1).let { if (it < 0) "нет данных" else it.toString() }}")
+                appendLine()
+                append("DNS-проверка сервисов: выполняется…")
+            }
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Диагностика AI Web")
+            .setView(ScrollView(this).apply { addView(report) })
+            .setPositiveButton("Закрыть", null)
+            .create()
+        dialog.show()
+        val hosts = listOf(
+            "ChatGPT" to "chatgpt.com",
+            "Google AI" to "www.google.com",
+            "DeepSeek" to "chat.deepseek.com",
+            "Grok" to "grok.com"
+        )
+        dnsWarmupExecutor.execute {
+            val results = hosts.map { (name, host) ->
+                val resolved = runCatching { InetAddress.getAllByName(host).isNotEmpty() }.getOrDefault(false)
+                "$name: ${if (resolved) "DNS OK" else "DNS ошибка"}"
+            }
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && dialog.isShowing) {
+                    report.append("\n" + results.joinToString("\n"))
+                    report.append("\n\nDNS проверяет только разрешение имени; доступность сайта и авторизацию не подтверждает.")
+                }
+            }
+        }
+    }
+
+    private fun enableBackForwardCacheIfSupported(target: WebView) {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.BACK_FORWARD_CACHE)) {
+            runCatching {
+                WebSettingsCompat.setBackForwardCacheEnabled(target.settings, true)
+            }
+        }
+    }
+
+    /**
+     * Rebuild the WebView after Chromium's isolated renderer is killed or crashes.
+     * A terminated WebView instance is never reused.
+     */
+    private fun recoverFromRendererTermination(terminatedView: WebView) {
+        prefs.edit().putInt("diagnostics_renderer_restarts", prefs.getInt("diagnostics_renderer_restarts", 0) + 1).apply()
+        val restoreUrl = currentPageUrl ?: terminatedView.url
+        val returnToHome = homeScreen?.visibility == View.VISIBLE || restoreUrl.isNullOrBlank()
+        (terminatedView.parent as? ViewGroup)?.removeView(terminatedView)
+        terminatedView.destroy()
+        if (isFinishing || isDestroyed) return
+
+        currentPageUrl = null
+        buildInterface()
+        if (returnToHome) {
+            showHomeScreen()
+        } else {
+            hideHomeScreen()
+            webView.loadUrl(restoreUrl!!)
+        }
+        Toast.makeText(this, "WebView восстановлен после сбоя движка", Toast.LENGTH_SHORT).show()
     }
 
     /**
@@ -617,6 +742,9 @@ class MainActivity : Activity() {
         })
 
         content.addView(sectionTitle("БРАУЗЕР"))
+        content.addView(navItem("ⓘ", "Диагностика WebView", "Версия Chromium, Renderer, память и DNS сервисов") {
+            showWebViewDiagnostics()
+        })
         content.addView(settingToggle(
             "Принудительный GPU-слой WebView",
             "Включено — аппаратный слой; выключено — стандартная отрисовка Android",
@@ -1821,6 +1949,48 @@ class MainActivity : Activity() {
         else showHomeScreen()
     }
 
+    private fun trimWebViewMemoryCache(trimLevel: Int) {
+        prefs.edit()
+            .putInt("diagnostics_memory_pressure_events", prefs.getInt("diagnostics_memory_pressure_events", 0) + 1)
+            .putInt("diagnostics_last_memory_trim_level", trimLevel)
+            .apply()
+        if (!::webView.isInitialized || isFinishing || isDestroyed) return
+
+        val now = android.os.SystemClock.elapsedRealtime()
+        // Avoid repeating the same cache trim when Android sends adjacent callbacks.
+        if (lastWebViewMemoryTrimAtMs != 0L && now - lastWebViewMemoryTrimAtMs < 5_000L) return
+        lastWebViewMemoryTrimAtMs = now
+        runCatching {
+            // Clear only WebView's in-memory resource cache. Keep disk cache,
+            // cookies, local storage and page history intact.
+            webView.clearCache(false)
+        }.onSuccess {
+            prefs.edit()
+                .putInt("diagnostics_webview_cache_trims", prefs.getInt("diagnostics_webview_cache_trims", 0) + 1)
+                .apply()
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (shouldClearWebViewMemoryCache(level)) trimWebViewMemoryCache(level)
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        trimWebViewMemoryCache(android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+    }
+
+    override fun onPause() {
+        if (::webView.isInitialized) webView.onPause()
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::webView.isInitialized) webView.onResume()
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         if (::webView.isInitialized) webView.saveState(outState)
         super.onSaveInstanceState(outState)
@@ -1831,7 +2001,9 @@ class MainActivity : Activity() {
         fileChooserCallback = null
         currentPageUrl = null
         if (::webView.isInitialized) {
+            (webView.parent as? ViewGroup)?.removeView(webView)
             webView.stopLoading()
+            webView.clearHistory()
             webView.destroy()
         }
         if (dnsWarmupExecutorDelegate.isInitialized()) dnsWarmupExecutor.shutdownNow()
