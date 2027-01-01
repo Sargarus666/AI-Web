@@ -57,7 +57,7 @@ dependencies {
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
     implementation("androidx.webkit:webkit:1.15.0")
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
-    implementation("org.mozilla.geckoview:geckoview:162.0.20261218144139")
+    implementation("org.mozilla.geckoview:geckoview:153.0.20260727124451")
     baselineProfile(project(":baselineprofile"))
     testImplementation("junit:junit:4.13.2")
 }
