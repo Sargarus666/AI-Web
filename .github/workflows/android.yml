@@ -45,8 +45,7 @@ jobs:
           test -n "$AIWEB_KEYSTORE_PASSWORD" || (echo "Missing AIWEB_KEYSTORE_PASSWORD" && exit 1)
           test -n "$AIWEB_KEY_PASSWORD" || (echo "Missing AIWEB_KEY_PASSWORD" && exit 1)
           test -n "$AIWEB_KEY_ALIAS" || (echo "Missing AIWEB_KEY_ALIAS" && exit 1)
-      - name: Generate Baseline Profile on Android 15 emulator
-        continue-on-error: true
+      - name: Run Android 15 emulator tests and generate Baseline Profile
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
