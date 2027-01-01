@@ -4,11 +4,14 @@
     <application
         android:allowBackup="false"
         android:hardwareAccelerated="true"
-        android:label="AI Web"
+        android:label="AI Web GV 1.0"
         android:icon="@drawable/ic_aiweb_launcher"
         android:roundIcon="@drawable/ic_aiweb_launcher"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="false">
+        <activity
+            android:name=".GeckoViewProbeActivity"
+            android:exported="false" />
         <activity
             android:name=".MainActivity"
             android:configChanges="keyboard|keyboardHidden"
