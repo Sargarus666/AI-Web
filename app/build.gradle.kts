@@ -12,12 +12,11 @@ android {
     namespace = "com.sargarus.aiweb"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.sargarus.aiweb"
+        applicationId = "com.sargarus.aiweb.gv"
         minSdk = 23
         targetSdk = 35
-        versionCode = 20
-        // Public release 1.3 is based on the verified 1.8-test code line.
-        versionName = "1.3"
+        versionCode = 1
+        versionName = "1.0-test"
     }
     val releaseStorePath = System.getenv("AIWEB_KEYSTORE_PATH")
     val releaseStorePassword = System.getenv("AIWEB_KEYSTORE_PASSWORD")
@@ -58,6 +57,7 @@ dependencies {
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
     implementation("androidx.webkit:webkit:1.15.0")
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
+    implementation("org.mozilla.geckoview:geckoview:162.0.20261218144139")
     baselineProfile(project(":baselineprofile"))
     testImplementation("junit:junit:4.13.2")
 }
