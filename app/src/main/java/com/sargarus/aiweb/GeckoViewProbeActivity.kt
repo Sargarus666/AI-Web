@@ -43,7 +43,7 @@ class GeckoViewProbeActivity : Activity() {
             setOnClickListener { finish() }
         })
         header.addView(TextView(this).apply {
-            text = "  GeckoView 162 · тест"
+            text = "  GeckoView 153 · тест"
             textSize = 16f
             setTextColor(Color.WHITE)
         }, LinearLayout.LayoutParams(0, -2, 1f))
