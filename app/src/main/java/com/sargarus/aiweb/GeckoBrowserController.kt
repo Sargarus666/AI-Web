@@ -24,9 +24,17 @@ internal class GeckoBrowserController(
     private val runtime: GeckoRuntime = GeckoRuntimeProvider.get(context)
     val session: GeckoSession = GeckoSession()
     private var opened = false
+    @Volatile private var canNavigateBack = false
+
+    private val navigationDelegate = object : GeckoSession.NavigationDelegate {
+        override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
+            canNavigateBack = canGoBack
+        }
+    }
 
     fun open(initialUri: String? = null) {
         check(!opened) { "Gecko browser session is already open" }
+        session.setNavigationDelegate(navigationDelegate)
         session.open(runtime)
         opened = true
         view.setSession(session)
@@ -48,7 +56,7 @@ internal class GeckoBrowserController(
         if (opened) session.stop()
     }
 
-    fun canGoBack(): Boolean = opened && session.canGoBack()
+    fun canGoBack(): Boolean = opened && canNavigateBack
 
     fun goBack() {
         if (canGoBack()) session.goBack()
