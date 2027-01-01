@@ -37,10 +37,9 @@ jobs:
       - uses: android-actions/setup-android@v4
         with:
           accept-android-sdk-licenses: true
-          packages: ""
-
-      - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          packages: |
+            platforms;android-35
+            build-tools;35.0.0
 
       - name: Run lint, unit tests and debug build
         run: gradle --no-daemon lint testDebugUnitTest assembleDebug
