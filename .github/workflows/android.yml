@@ -54,7 +54,7 @@ jobs:
           arch: x86_64
           profile: pixel_6
           disable-animations: true
-          script: gradle --no-daemon :app:generateBaselineProfile :baselineprofile:connectedDebugAndroidTest
+          script: gradle --no-daemon :baselineprofile:connectedAndroidTest :app:generateBaselineProfile
       - name: Build signed experimental APK
         env:
           AIWEB_KEYSTORE_PASSWORD: ${{ secrets.AIWEB_KEYSTORE_PASSWORD }}
