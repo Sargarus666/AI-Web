@@ -91,15 +91,21 @@ internal class GeckoDownloadStore(private val context: Context) {
     private fun sanitizeFileName(raw: String?): String {
         val cleaned = raw.orEmpty()
             .substringAfterLast('/')
-            .substringAfterLast('\\\\')
+            .substringAfterLast(92.toChar())
             .trim()
-            .trim('"', '\'')
-            .replace(Regex("[\\\\p{Cntrl}\\\\/:*?\\\"<>|]"), "_")
+            .trim('"', 39.toChar())
+            .map { character ->
+                if (character.code < 32 || character.code in setOf(92, 47, 58, 42, 63, 34, 60, 62, 124)) {
+                    '_'
+                } else {
+                    character
+                }
+            }
+            .joinToString("")
             .trim('.', ' ')
             .take(160)
         return cleaned.ifBlank { "download" }
     }
-
     private fun normalizeMimeType(raw: String?): String {
         val candidate = raw.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)
         return candidate.takeIf {
