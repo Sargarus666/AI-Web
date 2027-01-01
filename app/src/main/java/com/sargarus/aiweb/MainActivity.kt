@@ -951,6 +951,9 @@ class MainActivity : Activity() {
         })
 
         content.addView(sectionTitle("БРАУЗЕР"))
+        content.addView(navItem("◉", "Проверить GeckoView", "Открыть отдельную тестовую страницу на движке Mozilla") {
+            startActivity(Intent(this, GeckoViewProbeActivity::class.java))
+        })
         content.addView(navItem("ⓘ", "Диагностика WebView", "Версия Chromium, Renderer, память и DNS сервисов") {
             showWebViewDiagnostics()
         })
