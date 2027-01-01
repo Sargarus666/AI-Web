@@ -10,7 +10,7 @@ baselineProfile {
 
 android {
     namespace = "com.sargarus.aiweb"
-    compileSdk = 35
+    compileSdk = 36
     defaultConfig {
         applicationId = "com.sargarus.aiweb.gv"
         minSdk = 23
