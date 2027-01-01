@@ -224,9 +224,13 @@ class MainActivity : Activity() {
         content.addView(TextView(this).apply {
             text = "AI Web"
             textSize = 26f
+            gravity = Gravity.CENTER
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(foreground())
-        })
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { gravity = Gravity.CENTER_HORIZONTAL })
         splash.addView(content, FrameLayout.LayoutParams(-1, -1))
         setContentView(splash)
     }
@@ -277,6 +281,84 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Enable text and URL Web Share on HTTPS pages in the main frame. */
+    private fun installWebShare(view: WebView) {
+        // Never let a WebView quirk take the whole app down at startup.
+        runCatching { installWebShareOrThrow(view) }
+    }
+
+    private fun installWebShareOrThrow(view: WebView) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
+            !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        // "https://*" is not a valid origin rule (WebView throws
+        // IllegalArgumentException); "*" is the only all-origins rule.
+        // HTTPS-only is enforced in the listener and in the script below.
+        val origins = setOf("*")
+        WebViewCompat.addWebMessageListener(view, "AIWebShare", origins) { _, message, sourceOrigin, isMainFrame, reply ->
+            if (!isMainFrame || sourceOrigin.scheme != "https") return@addWebMessageListener
+            val request = runCatching { JSONObject(message.data ?: "") }.getOrNull()
+                ?: return@addWebMessageListener
+            val id = request.optString("id").take(64)
+            val title = request.optString("title").take(1000)
+            val text = request.optString("text").take(100000)
+            val url = request.optString("url").take(8192)
+            val payload = listOf(text, url).filter { it.isNotBlank() }.joinToString("\n")
+            val response = JSONObject().put("id", id)
+            if (payload.isBlank() && title.isBlank()) {
+                response.put("error", "No shareable content")
+            } else {
+                try {
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, payload.ifBlank { title })
+                        if (title.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, title)
+                    }
+                    startActivity(Intent.createChooser(intent, null))
+                } catch (_: Exception) {
+                    response.put("error", "Could not open the share sheet")
+                }
+            }
+            reply.postMessage(response.toString())
+        }
+        WebViewCompat.addDocumentStartJavaScript(view, WEB_SHARE_SCRIPT, origins)
+    }
+
+    private val WEB_SHARE_SCRIPT = """
+        (() => {
+          if (window !== window.top || location.protocol !== 'https:' || navigator.share || !window.AIWebShare) return;
+          let counter = 0;
+          const pending = new Map();
+          AIWebShare.onmessage = event => {
+            let result;
+            try { result = JSON.parse(event.data); } catch (_) { return; }
+            const item = pending.get(result.id);
+            if (!item) return;
+            pending.delete(result.id);
+            clearTimeout(item.timer);
+            if (result.error) item.reject(new DOMException(result.error, 'AbortError'));
+            else item.resolve();
+          };
+          if (!navigator.canShare) Object.defineProperty(navigator, 'canShare', { configurable: true, value: data => !!data && !(data.files && data.files.length) && !!(data.title || data.text || data.url) });
+          Object.defineProperty(navigator, 'share', { configurable: true, value: data => {
+            if (!data || (!data.title && !data.text && !data.url))
+              return Promise.reject(new TypeError('No shareable content'));
+            if (data.files && data.files.length)
+              return Promise.reject(new TypeError('Sharing files is not supported'));
+            if (navigator.userActivation && !navigator.userActivation.isActive)
+              return Promise.reject(new DOMException('User activation required', 'NotAllowedError'));
+            let url = '';
+            try { if (data.url) url = new URL(data.url, document.baseURI).href; }
+            catch (_) { return Promise.reject(new TypeError('Invalid URL')); }
+            const id = String(++counter);
+            return new Promise((resolve, reject) => {
+              const timer = setTimeout(() => { pending.delete(id); reject(new DOMException('Share timed out', 'AbortError')); }, 30000);
+              pending.set(id, {resolve, reject, timer});
+              AIWebShare.postMessage(JSON.stringify({id, title: String(data.title || ''), text: String(data.text || ''), url}));
+            });
+          }});
+        })();
+    """.trimIndent()
+
     private fun warmProviderDns() {
         if (!prefs.getBoolean("webview_preload", true)) return
         dnsWarmupExecutor.execute {
@@ -324,6 +406,7 @@ class MainActivity : Activity() {
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             addJavascriptInterface(DownloadBridge(), "AIWebNative")
+            installWebShare(this)
             webChromeClient = object : WebChromeClient() {
                 override fun onShowFileChooser(webView: WebView?, filePathCallback: ValueCallback<Array<Uri>>?, fileChooserParams: FileChooserParams?): Boolean {
                     this@MainActivity.fileChooserCallback?.onReceiveValue(null)
