@@ -20,6 +20,8 @@ internal object WebSecurityPolicy {
     fun isTrustedDownloadPage(rawUrl: String?): Boolean {
         val uri = parse(rawUrl) ?: return false
         if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        // The native download bridge trusts provider pages only on the standard HTTPS port.
+        if (uri.port != -1 && uri.port != 443) return false
         if (uri.userInfo != null) return false
         val host = uri.host?.lowercase(Locale.ROOT) ?: return false
         return trustedProviderHosts.any { host == it || host.endsWith(".$it") }

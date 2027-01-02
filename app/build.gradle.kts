@@ -15,8 +15,9 @@ android {
         applicationId = "com.sargarus.aiweb"
         minSdk = 23
         targetSdk = 35
-        versionCode = 17
-        versionName = "1.6"
+        versionCode = 19
+        // Explicit suffix keeps experimental builds distinct from public releases.
+        versionName = "1.8-test"
     }
     val releaseStorePath = System.getenv("AIWEB_KEYSTORE_PATH")
     val releaseStorePassword = System.getenv("AIWEB_KEYSTORE_PASSWORD")

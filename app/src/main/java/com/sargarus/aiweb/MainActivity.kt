@@ -26,6 +26,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -40,6 +41,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.WebViewRenderProcessClient
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import androidx.webkit.WebSettingsCompat
@@ -65,8 +67,17 @@ import kotlin.math.min
  */
 private const val MAX_BLOB_BASE64_CHARS = 32_000_000
 
-internal fun shouldClearWebViewMemoryCache(trimLevel: Int): Boolean =
-    trimLevel >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+internal fun shouldClearWebViewMemoryCache(trimLevel: Int): Boolean = when (trimLevel) {
+    // RUNNING_CRITICAL is genuine pressure while the app is visible.
+    android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
+    // These legacy levels indicate the process is in the background under pressure.
+    android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
+    android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE,
+    android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> true
+    // UI_HIDDEN is only a lifecycle notification, not memory pressure.
+    // RUNNING_LOW / RUNNING_MODERATE are intentionally non-destructive.
+    else -> false
+}
 
 private class EdgeOnlySwipeRefreshLayout(
     context: Context,
@@ -105,6 +116,7 @@ class MainActivity : Activity() {
     private lateinit var scrim: View
     private lateinit var drawer: LinearLayout
     private val prefs by lazy { getSharedPreferences("aiweb", MODE_PRIVATE) }
+    private val rendererResponsivenessTracker = RendererResponsivenessTracker()
     private val homeUrl = "https://chatgpt.com/"
     private val googleAiModeUrl = "https://www.google.com/ai"
     private val bookmarksKey = "browser_bookmarks"
@@ -121,6 +133,31 @@ class MainActivity : Activity() {
     private var trackingEdgeSwipe = false
     @Volatile private var currentPageUrl: String? = null
     private var pageLoadStartedAtMs: Long? = null
+    private var launchStartedElapsedMs = 0L
+    private var startupDrawRecorded = false
+    private var hasResumedBefore = false
+    private var frameProbeActive = false
+    private var frameProbeStartNanos = 0L
+    private var frameProbeLastNanos = 0L
+    private val frameProbeIntervalsNanos = ArrayList<Long>()
+    private var frameProbeReport: TextView? = null
+    private var frameProbeDialog: AlertDialog? = null
+    private val frameProbeCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!frameProbeActive) return
+            if (frameProbeStartNanos == 0L) frameProbeStartNanos = frameTimeNanos
+            if (frameProbeLastNanos > 0L) {
+                val interval = frameTimeNanos - frameProbeLastNanos
+                if (interval in 1L..1_000_000_000L) frameProbeIntervalsNanos.add(interval)
+            }
+            frameProbeLastNanos = frameTimeNanos
+            if (frameTimeNanos - frameProbeStartNanos >= 10_000_000_000L) {
+                finishFramePacingProbe()
+            } else {
+                Choreographer.getInstance().postFrameCallback(this)
+            }
+        }
+    }
     private var lastWebViewMemoryTrimAtMs = 0L
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private val fileChooserRequest = 4107
@@ -164,6 +201,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         pendingSavedState = savedInstanceState
+        launchStartedElapsedMs = android.os.SystemClock.elapsedRealtime()
         showStartupScreen()
         startWebViewInitialization()
     }
@@ -278,6 +316,10 @@ class MainActivity : Activity() {
             settings.allowFileAccess = false
             settings.allowContentAccess = true
             settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            // Keep Chromium Safe Browsing explicitly enabled on supported Android versions.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                settings.safeBrowsingEnabled = true
+            }
             enableBackForwardCacheIfSupported(this)
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -304,6 +346,11 @@ class MainActivity : Activity() {
                     val popup = WebView(this@MainActivity)
                     popup.settings.javaScriptEnabled = true
                     popup.settings.domStorageEnabled = true
+                    popup.settings.allowFileAccess = false
+                    popup.settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        popup.settings.safeBrowsingEnabled = true
+                    }
                     popup.webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
                             val target = request.url
@@ -336,6 +383,7 @@ class MainActivity : Activity() {
                     pageLoadStartedAtMs = null
                     super.onPageFinished(view, url)
                     if (::swipeRefresh.isInitialized) swipeRefresh.isRefreshing = false
+                    captureNavigationTiming(view)
                     view.evaluateJavascript(BLOB_DOWNLOAD_SCRIPT, null)
                 }
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -367,6 +415,45 @@ class MainActivity : Activity() {
                     else android.webkit.WebSettings.FORCE_DARK_OFF
             }
         }
+        // Observe renderer stalls on Android 10+ without killing the renderer.
+        // WebView may report the same unresponsive episode repeatedly; the tracker
+        // counts only state transitions and never changes renderer policy.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            webView.setWebViewRenderProcessClient(object : WebViewRenderProcessClient() {
+                override fun onRenderProcessUnresponsive(
+                    view: WebView,
+                    renderer: android.webkit.WebViewRenderProcess?
+                ) {
+                    if (view !== webView) return
+                    if (rendererResponsivenessTracker.onUnresponsive()) {
+                        prefs.edit()
+                            .putInt(
+                                "diagnostics_renderer_unresponsive_count",
+                                prefs.getInt("diagnostics_renderer_unresponsive_count", 0) + 1
+                            )
+                            .putBoolean("diagnostics_renderer_currently_unresponsive", true)
+                            .apply()
+                    }
+                }
+
+                override fun onRenderProcessResponsive(
+                    view: WebView,
+                    renderer: android.webkit.WebViewRenderProcess?
+                ) {
+                    if (view !== webView) return
+                    if (rendererResponsivenessTracker.onResponsive()) {
+                        prefs.edit()
+                            .putInt(
+                                "diagnostics_renderer_recovered_count",
+                                prefs.getInt("diagnostics_renderer_recovered_count", 0) + 1
+                            )
+                            .putBoolean("diagnostics_renderer_currently_unresponsive", false)
+                            .apply()
+                    }
+                }
+            })
+        }
+
         // Open the custom menu only for links and images. For ordinary text,
         // return false so Android WebView keeps its native text-selection flow.
         webView.setOnLongClickListener {
@@ -414,6 +501,19 @@ class MainActivity : Activity() {
         drawer.translationX = -drawerWidthPx.toFloat()
         drawer.isClickable = true
         drawer.isFocusable = true
+        root.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (root.viewTreeObserver.isAlive) root.viewTreeObserver.removeOnPreDrawListener(this)
+                if (!startupDrawRecorded && launchStartedElapsedMs > 0L) {
+                    startupDrawRecorded = true
+                    prefs.edit().putLong(
+                        "diagnostics_cold_start_ready_ms",
+                        (android.os.SystemClock.elapsedRealtime() - launchStartedElapsedMs).coerceAtLeast(0L)
+                    ).putLong("diagnostics_cold_start_recorded_at", System.currentTimeMillis()).apply()
+                }
+                return true
+            }
+        })
         setContentView(root)
     }
 
@@ -448,8 +548,17 @@ class MainActivity : Activity() {
                 appendLine("BackForwardCache: ${if (bfcacheSupported) "поддерживается" else "не поддерживается"}")
                 appendLine("Память процесса (PSS): ${pssMb} МБ")
                 appendLine("Heap приложения: ${usedHeapMb} МБ")
+                appendLine("Запуск до первого кадра: ${prefs.getLong("diagnostics_cold_start_ready_ms", -1L).let { if (it < 0) "нет данных" else "$it мс" }}")
+                appendLine("Возврат из фона до кадра: ${prefs.getLong("diagnostics_warm_resume_ms", -1L).let { if (it < 0) "нет данных" else "$it мс" }}")
                 appendLine("Последняя загрузка: ${if (lastLoad >= 0) "$lastLoad мс" else "пока нет данных"}")
+                appendLine("Navigation Timing — DNS / Connect / TTFB: " +
+                    listOf("dns", "connect", "ttfb").joinToString(" / ") { formatNavigationMetric(it) })
+                appendLine("DOM Interactive / DOMContentLoaded / Load: " +
+                    listOf("dom_interactive", "dom_content_loaded", "load").joinToString(" / ") { formatNavigationMetric(it) })
+                appendLine("Размер передачи документа: ${prefs.getLong("diagnostics_nav_transfer_bytes", -1L).let { if (it < 0) "нет данных" else "$it байт" }}")
                 appendLine("Перезапуски Renderer: $rendererRestarts")
+                appendLine("Зависания Renderer: ${prefs.getInt("diagnostics_renderer_unresponsive_count", 0)}; восстановлено: ${prefs.getInt("diagnostics_renderer_recovered_count", 0)}")
+                appendLine("Состояние Renderer: ${if (prefs.getBoolean("diagnostics_renderer_currently_unresponsive", false)) "не отвечает" else "отвечает / нет данных"}")
                 appendLine("События нехватки памяти: ${prefs.getInt("diagnostics_memory_pressure_events", 0)}")
                 appendLine("Очистки кэша памяти WebView: ${prefs.getInt("diagnostics_webview_cache_trims", 0)}")
                 appendLine("Последний уровень trim: ${prefs.getInt("diagnostics_last_memory_trim_level", -1).let { if (it < 0) "нет данных" else it.toString() }}")
@@ -462,7 +571,9 @@ class MainActivity : Activity() {
             .setView(ScrollView(this).apply { addView(report) })
             .setPositiveButton("Закрыть", null)
             .create()
+        dialog.setOnDismissListener { stopFramePacingProbe() }
         dialog.show()
+        startFramePacingProbe(report, dialog)
         val hosts = listOf(
             "ChatGPT" to "chatgpt.com",
             "Google AI" to "www.google.com",
@@ -483,6 +594,94 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Samples Android UI frame callbacks for ten seconds while diagnostics is open.
+     * This measures app/UI frame pacing, not Chromium's independent renderer FPS.
+     */
+    private fun startFramePacingProbe(report: TextView, dialog: AlertDialog) {
+        stopFramePacingProbe()
+        frameProbeIntervalsNanos.clear()
+        frameProbeStartNanos = 0L
+        frameProbeLastNanos = 0L
+        frameProbeReport = report
+        frameProbeDialog = dialog
+        frameProbeActive = true
+        report.append("\n\nКадры интерфейса: измерение 10 секунд…")
+        Choreographer.getInstance().postFrameCallback(frameProbeCallback)
+    }
+
+    private fun finishFramePacingProbe() {
+        frameProbeActive = false
+        val refreshRateHz = runCatching { windowManager.defaultDisplay.refreshRate }.getOrDefault(60f)
+        val summary = PerformanceMetrics.summarizeFrameIntervals(frameProbeIntervalsNanos, refreshRateHz)
+        val message = if (summary == null) {
+            "Кадры интерфейса: недостаточно данных."
+        } else {
+            prefs.edit()
+                .putInt("diagnostics_frame_samples", summary.sampleCount)
+                .putFloat("diagnostics_frame_refresh_rate_hz", summary.refreshRateHz)
+                .putFloat("diagnostics_frame_budget_ms", summary.frameBudgetMs.toFloat())
+                .putFloat("diagnostics_frame_avg_ms", summary.averageFrameMs.toFloat())
+                .putFloat("diagnostics_frame_p95_ms", summary.p95FrameMs.toFloat())
+                .putFloat("diagnostics_frame_fps", summary.estimatedFps.toFloat())
+                .putInt("diagnostics_frame_over_budget", summary.overBudgetFrames)
+                .putInt("diagnostics_frame_severe_jank", summary.severeJankFrames)
+                .putLong("diagnostics_frame_measured_at", System.currentTimeMillis())
+                .apply()
+            buildString {
+                appendLine("Кадры интерфейса (10 сек):")
+                appendLine("Средний интервал: ${"%.2f".format(java.util.Locale.US, summary.averageFrameMs)} мс")
+                appendLine("95-й перцентиль: ${"%.2f".format(java.util.Locale.US, summary.p95FrameMs)} мс")
+                appendLine("Оценка частоты: ${"%.1f".format(java.util.Locale.US, summary.estimatedFps)} FPS")
+                appendLine("Частота экрана: ${"%.0f".format(java.util.Locale.US, summary.refreshRateHz)} Гц")
+                appendLine("Интервалы >${"%.2f".format(java.util.Locale.US, summary.frameBudgetMs)} мс (бюджет кадра): ${summary.overBudgetFrames}")
+                append("Интервалы >${"%.2f".format(java.util.Locale.US, summary.frameBudgetMs * 2.0)} мс (двойной бюджет): ${summary.severeJankFrames}")
+            }
+        }
+        if (frameProbeDialog?.isShowing == true) frameProbeReport?.append("\n\n$message")
+        frameProbeReport = null
+        frameProbeDialog = null
+    }
+
+    private fun stopFramePacingProbe() {
+        if (frameProbeActive) Choreographer.getInstance().removeFrameCallback(frameProbeCallback)
+        frameProbeActive = false
+        frameProbeReport = null
+        frameProbeDialog = null
+    }
+
+    /**
+     * Persist numeric Navigation Timing API values locally; no page content or URLs are collected.
+     */
+    private fun captureNavigationTiming(view: WebView) {
+        view.evaluateJavascript(NAVIGATION_TIMING_SCRIPT) { raw ->
+            if (isFinishing || isDestroyed || raw.isNullOrBlank() || raw == "null") return@evaluateJavascript
+            val encoded = runCatching { org.json.JSONTokener(raw).nextValue() as? String }.getOrNull() ?: return@evaluateJavascript
+            val timing = runCatching { JSONObject(encoded) }.getOrNull() ?: return@evaluateJavascript
+            val editor = prefs.edit()
+            fun putMetric(name: String, key: String) {
+                val value = timing.optDouble(name, -1.0)
+                if (value.isFinite() && value >= 0.0) editor.putFloat("diagnostics_nav_$key", value.toFloat())
+            }
+            putMetric("dns", "dns_ms")
+            putMetric("connect", "connect_ms")
+            putMetric("ttfb", "ttfb_ms")
+            putMetric("domInteractive", "dom_interactive_ms")
+            putMetric("domContentLoaded", "dom_content_loaded_ms")
+            putMetric("load", "load_ms")
+            val transfer = timing.optDouble("transferSize", -1.0)
+            if (transfer >= 0.0 && transfer <= Long.MAX_VALUE.toDouble()) {
+                editor.putLong("diagnostics_nav_transfer_bytes", transfer.toLong())
+            }
+            editor.putLong("diagnostics_nav_timing_recorded_at", System.currentTimeMillis()).apply()
+        }
+    }
+
+    private fun formatNavigationMetric(name: String): String {
+        val value = prefs.getFloat("diagnostics_nav_${name}_ms", -1f)
+        return if (value < 0f) "—" else "${"%.0f".format(java.util.Locale.US, value)} мс"
+    }
+
     private fun enableBackForwardCacheIfSupported(target: WebView) {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.BACK_FORWARD_CACHE)) {
             runCatching {
@@ -496,7 +695,17 @@ class MainActivity : Activity() {
      * A terminated WebView instance is never reused.
      */
     private fun recoverFromRendererTermination(terminatedView: WebView) {
-        prefs.edit().putInt("diagnostics_renderer_restarts", prefs.getInt("diagnostics_renderer_restarts", 0) + 1).apply()
+        // A stale or duplicate termination callback must not destroy the replacement WebView
+        // or increment diagnostics more than once for the same renderer failure.
+        if (terminatedView !== webView) return
+
+        // A terminated renderer cannot deliver the matching responsive callback.
+        // Reset the tracker and ignore any late callbacks from the replaced WebView.
+        rendererResponsivenessTracker.reset()
+        prefs.edit()
+            .putInt("diagnostics_renderer_restarts", prefs.getInt("diagnostics_renderer_restarts", 0) + 1)
+            .putBoolean("diagnostics_renderer_currently_unresponsive", false)
+            .apply()
         val restoreUrl = currentPageUrl ?: terminatedView.url
         val returnToHome = homeScreen?.visibility == View.VISIBLE || restoreUrl.isNullOrBlank()
         (terminatedView.parent as? ViewGroup)?.removeView(terminatedView)
@@ -1982,6 +2191,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        stopFramePacingProbe()
         if (::webView.isInitialized) webView.onPause()
         super.onPause()
     }
@@ -1989,6 +2199,16 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (::webView.isInitialized) webView.onResume()
+        if (hasResumedBefore && ::root.isInitialized) {
+            val resumeStartedAt = android.os.SystemClock.elapsedRealtime()
+            root.postOnAnimation {
+                prefs.edit().putLong(
+                    "diagnostics_warm_resume_ms",
+                    (android.os.SystemClock.elapsedRealtime() - resumeStartedAt).coerceAtLeast(0L)
+                ).putLong("diagnostics_warm_resume_recorded_at", System.currentTimeMillis()).apply()
+            }
+        }
+        hasResumedBefore = true
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -2009,6 +2229,22 @@ class MainActivity : Activity() {
         if (dnsWarmupExecutorDelegate.isInitialized()) dnsWarmupExecutor.shutdownNow()
         super.onDestroy()
     }
+    private val NAVIGATION_TIMING_SCRIPT = """
+        (function() {
+          var n = performance.getEntriesByType('navigation')[0];
+          if (!n) return null;
+          return JSON.stringify({
+            dns: n.domainLookupEnd - n.domainLookupStart,
+            connect: n.connectEnd - n.connectStart,
+            ttfb: n.responseStart - n.requestStart,
+            domInteractive: n.domInteractive,
+            domContentLoaded: n.domContentLoadedEventEnd,
+            load: n.loadEventEnd,
+            transferSize: n.transferSize
+          });
+        })();
+    """.trimIndent()
+
     private val BLOB_DOWNLOAD_SCRIPT = """
         (function() {
           if (window.__aiWebBlobHook) return;

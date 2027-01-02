@@ -19,6 +19,8 @@ class WebSecurityPolicyTest {
         assertFalse(WebSecurityPolicy.isTrustedDownloadPage("https://chatgpt.com.evil.example/"))
         assertFalse(WebSecurityPolicy.isTrustedDownloadPage("https://evil.example/"))
         assertFalse(WebSecurityPolicy.isTrustedDownloadPage("https://user@chatgpt.com/"))
+        assertFalse(WebSecurityPolicy.isTrustedDownloadPage("https://chatgpt.com:8443/"))
+        assertTrue(WebSecurityPolicy.isTrustedDownloadPage("https://chatgpt.com:443/"))
         assertFalse(WebSecurityPolicy.isTrustedDownloadPage("javascript:alert(1)"))
     }
 

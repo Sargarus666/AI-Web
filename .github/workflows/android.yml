@@ -1,7 +1,7 @@
 name: Build Android APK
 on:
   push:
-    branches: [main, 'audit/**', 'release/**', 'perf/**', 'compat/**']
+    branches: [main, 'audit/**', 'release/**', 'perf/**', 'compat/**', 'dev/**']
   pull_request:
     branches: [main, 'release/**']
   workflow_dispatch:
@@ -45,31 +45,33 @@ jobs:
           test -n "$AIWEB_KEYSTORE_PASSWORD" || (echo "Missing AIWEB_KEYSTORE_PASSWORD" && exit 1)
           test -n "$AIWEB_KEY_PASSWORD" || (echo "Missing AIWEB_KEY_PASSWORD" && exit 1)
           test -n "$AIWEB_KEY_ALIAS" || (echo "Missing AIWEB_KEY_ALIAS" && exit 1)
-      - name: Generate Baseline Profile on Android 15 emulator
-        continue-on-error: true
+      - name: Run Android 15 emulator tests and generate Baseline Profile
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          ANDROID_I_WANT_MY_TCG: 'yes'
         with:
           api-level: 35
           arch: x86_64
           profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: gradle --no-daemon :app:generateBaselineProfile :baselineprofile:connectedDebugAndroidTest
-      - name: Build signed release APK
+          script: gradle --no-daemon :baselineprofile:connectedAndroidTest :app:generateBaselineProfile
+      - name: Build signed experimental APK
         env:
           AIWEB_KEYSTORE_PASSWORD: ${{ secrets.AIWEB_KEYSTORE_PASSWORD }}
           AIWEB_KEY_PASSWORD: ${{ secrets.AIWEB_KEY_PASSWORD }}
           AIWEB_KEY_ALIAS: ${{ secrets.AIWEB_KEY_ALIAS }}
         run: gradle --no-daemon assembleRelease
-      - name: Verify APK signature
+      - name: Verify APK signature and mark test artifact
         run: |
           APK=app/build/outputs/apk/release/app-release.apk
           test -f "$APK"
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
-          cp "$APK" AI-Web-1.6.apk
-      - name: Upload signed APK
+          cp "$APK" AI-Web-1.8-test.apk
+      - name: Upload signed test APK
         uses: actions/upload-artifact@v4
         with:
-          name: AI-Web-1.6-signed
-          path: AI-Web-1.6.apk
+          name: AI-Web-1.8-test-signed
+          path: AI-Web-1.8-test.apk
           if-no-files-found: error
           retention-days: 30
