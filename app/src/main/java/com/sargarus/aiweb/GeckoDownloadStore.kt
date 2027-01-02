@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.annotation.RequiresApi
 import java.io.File
 import java.io.InputStream
 import java.util.Locale
@@ -38,6 +39,7 @@ internal class GeckoDownloadStore(private val context: Context) {
         }
     }
 
+    @RequiresApi(Build.VERSION_CODES.Q)
     private fun saveToPublicDownloads(
         input: InputStream,
         name: String,
