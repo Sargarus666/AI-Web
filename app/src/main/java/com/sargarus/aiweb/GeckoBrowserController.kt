@@ -27,6 +27,9 @@ internal class GeckoBrowserController(
         fun onCanGoBackChanged(canGoBack: Boolean) {}
         fun onCanGoForwardChanged(canGoForward: Boolean) {}
         fun onTitleChanged(title: String?) {}
+        fun onPageStarted(url: String) {}
+        fun onPageStopped(success: Boolean) {}
+        fun onProgressChanged(progress: Int) {}
         fun onExternalResponse(response: WebResponse) {}
         fun onContextMenu(screenX: Int, screenY: Int, element: GeckoSession.ContentDelegate.ContextElement) {}
         fun onContentProcessCrashed() {}
@@ -61,6 +64,20 @@ internal class GeckoBrowserController(
         }
     }
 
+    private val progressDelegate = object : GeckoSession.ProgressDelegate {
+        override fun onPageStart(session: GeckoSession, url: String) {
+            callbacks.onPageStarted(url)
+        }
+
+        override fun onPageStop(session: GeckoSession, success: Boolean) {
+            callbacks.onPageStopped(success)
+        }
+
+        override fun onProgressChange(session: GeckoSession, progress: Int) {
+            callbacks.onProgressChanged(progress.coerceIn(0, 100))
+        }
+    }
+
     private val contentDelegate = object : GeckoSession.ContentDelegate {
         override fun onTitleChange(session: GeckoSession, title: String?) {
             callbacks.onTitleChanged(title)
@@ -92,6 +109,7 @@ internal class GeckoBrowserController(
         check(!opened) { "Gecko browser session is already open" }
         session.setNavigationDelegate(navigationDelegate)
         session.setContentDelegate(contentDelegate)
+        session.setProgressDelegate(progressDelegate)
         session.open(runtime)
         opened = true
         view.setSession(session)
